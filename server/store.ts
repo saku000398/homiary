@@ -2,13 +2,13 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
-  AuthProvider,
   CategoryDef,
   FamilyGroup,
   InventoryLot,
   NotificationItem,
   ReceiptFileRef,
   ReceiptRecord,
+  SplitBillRecord,
   UserProfile,
   Visibility,
 } from '../src/types';
@@ -31,6 +31,7 @@ export interface StoreData {
   categories: CategoryDef[];
   items: InventoryLot[];
   receipts: ReceiptRecord[];
+  splitBills: SplitBillRecord[];
   files: StoredFileMeta[];
 }
 
@@ -38,7 +39,6 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 
-// Session signing key: read from env or generate ephemeral in-memory secret
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
@@ -95,6 +95,29 @@ export function createDefaultCategories(groupId: string): CategoryDef[] {
         'バス・トイレ',
         'キッチン消耗品',
       ],
+      isDefault: true,
+    },
+    {
+      id: `cat-dining-${groupId}`,
+      groupId,
+      name: '外食・レストラン',
+      kind: 'other',
+      trackInventory: false,
+      subcategories: [
+        'レストラン・居酒屋',
+        'カフェ',
+        'ファストフード',
+        '海外レストラン',
+      ],
+      isDefault: true,
+    },
+    {
+      id: `cat-travel-${groupId}`,
+      groupId,
+      name: '旅行・お土産',
+      kind: 'other',
+      trackInventory: false,
+      subcategories: ['お土産', '観光・体験', '現地スーパー'],
       isDefault: true,
     },
     {
@@ -160,6 +183,8 @@ function buildSeedStore(): StoreData {
         avatarColor: misaki.avatarColor,
       },
     ],
+    baseCurrency: 'JPY',
+    language: 'ja',
     defaultSharing: {
       food: 'shared',
       daily: 'shared',
@@ -176,7 +201,9 @@ function buildSeedStore(): StoreData {
   const categories = createDefaultCategories(groupId);
   const foodCatId = categories[0].id;
   const dailyCatId = categories[1].id;
-  const clothingCatId = categories[2].id;
+  const diningCatId = categories[2].id;
+  const travelCatId = categories[3].id;
+  const clothingCatId = categories[4].id;
 
   const receipt1Id = 'rcpt-seed-1';
 
@@ -196,6 +223,10 @@ function buildSeedStore(): StoreData {
       unit: '本',
       unitPrice: 238,
       totalPrice: 238,
+      currency: 'JPY',
+      originalUnitPrice: 238,
+      originalTotalPrice: 238,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-5),
       expirationDate: isoDateOffset(1),
       visibility: 'shared',
@@ -243,6 +274,10 @@ function buildSeedStore(): StoreData {
       unit: '本',
       unitPrice: 245,
       totalPrice: 245,
+      currency: 'JPY',
+      originalUnitPrice: 245,
+      originalTotalPrice: 245,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(0),
       expirationDate: isoDateOffset(7),
       visibility: 'shared',
@@ -269,6 +304,10 @@ function buildSeedStore(): StoreData {
       unit: '玉',
       unitPrice: 198,
       totalPrice: 198,
+      currency: 'JPY',
+      originalUnitPrice: 198,
+      originalTotalPrice: 198,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-3),
       expirationDate: isoDateOffset(2),
       visibility: 'shared',
@@ -316,6 +355,10 @@ function buildSeedStore(): StoreData {
       unit: 'g',
       unitPrice: 498,
       totalPrice: 498,
+      currency: 'JPY',
+      originalUnitPrice: 498,
+      originalTotalPrice: 498,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-2),
       expirationDate: isoDateOffset(1),
       visibility: 'shared',
@@ -353,6 +396,10 @@ function buildSeedStore(): StoreData {
       unit: '個',
       unitPrice: 288,
       totalPrice: 288,
+      currency: 'JPY',
+      originalUnitPrice: 288,
+      originalTotalPrice: 288,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-3),
       expirationDate: isoDateOffset(9),
       visibility: 'shared',
@@ -390,6 +437,10 @@ function buildSeedStore(): StoreData {
       unit: '本',
       unitPrice: 328,
       totalPrice: 656,
+      currency: 'JPY',
+      originalUnitPrice: 328,
+      originalTotalPrice: 656,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-18),
       expirationDate: null,
       visibility: 'shared',
@@ -427,6 +478,10 @@ function buildSeedStore(): StoreData {
       unit: 'ロール',
       unitPrice: 548,
       totalPrice: 548,
+      currency: 'JPY',
+      originalUnitPrice: 548,
+      originalTotalPrice: 548,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-12),
       expirationDate: null,
       visibility: 'shared',
@@ -453,6 +508,10 @@ function buildSeedStore(): StoreData {
       unit: '個',
       unitPrice: 220,
       totalPrice: 440,
+      currency: 'JPY',
+      originalUnitPrice: 220,
+      originalTotalPrice: 440,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-1),
       expirationDate: isoDateOffset(2),
       visibility: 'personal',
@@ -479,6 +538,10 @@ function buildSeedStore(): StoreData {
       unit: '着',
       unitPrice: 1290,
       totalPrice: 2580,
+      currency: 'JPY',
+      originalUnitPrice: 1290,
+      originalTotalPrice: 2580,
+      exchangeRate: 1,
       purchaseDate: isoDateOffset(-4),
       expirationDate: null,
       visibility: 'shared',
@@ -489,6 +552,96 @@ function buildSeedStore(): StoreData {
       usageHistory: [],
       createdAt: isoTimestampOffset(-96),
       updatedAt: isoTimestampOffset(-96),
+    },
+    {
+      id: 'item-dining-1',
+      groupId,
+      ownerId: misaki.id,
+      ownerName: misaki.name,
+      itemName: 'トラットリア ランチセット',
+      categoryId: diningCatId,
+      categoryName: '外食・レストラン',
+      categoryKind: 'other',
+      subcategory: 'レストラン・居酒屋',
+      initialQuantity: 2,
+      remainingQuantity: 2,
+      unit: '名分',
+      unitPrice: 1650,
+      totalPrice: 3300,
+      currency: 'JPY',
+      originalUnitPrice: 1650,
+      originalTotalPrice: 3300,
+      exchangeRate: 1,
+      purchaseDate: isoDateOffset(-7),
+      expirationDate: null,
+      visibility: 'shared',
+      alertThreshold: null,
+      receiptId: null,
+      barcode: null,
+      trackInventory: false,
+      usageHistory: [],
+      createdAt: isoTimestampOffset(-168),
+      updatedAt: isoTimestampOffset(-168),
+    },
+    {
+      id: 'item-travel-souvenir',
+      groupId,
+      ownerId: kenta.id,
+      ownerName: kenta.name,
+      itemName: 'ハワイ土産 マカダミアナッツチョコ',
+      categoryId: travelCatId,
+      categoryName: '旅行・お土産',
+      categoryKind: 'other',
+      subcategory: 'お土産',
+      initialQuantity: 2,
+      remainingQuantity: 2,
+      unit: '箱',
+      unitPrice: 1406,
+      totalPrice: 2812,
+      currency: 'USD',
+      originalUnitPrice: 9.25,
+      originalTotalPrice: 18.5,
+      exchangeRate: 152,
+      purchaseDate: isoDateOffset(-14),
+      expirationDate: null,
+      visibility: 'shared',
+      alertThreshold: null,
+      receiptId: null,
+      barcode: null,
+      trackInventory: false,
+      usageHistory: [],
+      createdAt: isoTimestampOffset(-336),
+      updatedAt: isoTimestampOffset(-336),
+    },
+    {
+      id: 'item-last-month-groceries',
+      groupId,
+      ownerId: misaki.id,
+      ownerName: misaki.name,
+      itemName: '先月の週末まとめ買い（お米・調味料など）',
+      categoryId: foodCatId,
+      categoryName: '食材',
+      categoryKind: 'food',
+      subcategory: '調味料・乾物',
+      initialQuantity: 1,
+      remainingQuantity: 0,
+      unit: '式',
+      unitPrice: 5400,
+      totalPrice: 5400,
+      currency: 'JPY',
+      originalUnitPrice: 5400,
+      originalTotalPrice: 5400,
+      exchangeRate: 1,
+      purchaseDate: isoDateOffset(-34),
+      expirationDate: null,
+      visibility: 'shared',
+      alertThreshold: null,
+      receiptId: null,
+      barcode: null,
+      trackInventory: false,
+      usageHistory: [],
+      createdAt: isoTimestampOffset(-816),
+      updatedAt: isoTimestampOffset(-816),
     },
   ];
 
@@ -501,6 +654,9 @@ function buildSeedStore(): StoreData {
       storeName: 'スーパーまるよし 中央店',
       purchaseDate: isoDateOffset(-3),
       totalAmount: 1222,
+      currency: 'JPY',
+      originalTotalAmount: 1222,
+      exchangeRate: 1,
       visibility: 'shared',
       files: [],
       itemIds: [
@@ -519,8 +675,70 @@ function buildSeedStore(): StoreData {
     categories,
     items,
     receipts,
+    splitBills: [],
     files: [],
   };
+}
+
+function migrateStore(data: StoreData): StoreData {
+  if (!Array.isArray(data.splitBills)) {
+    data.splitBills = [];
+  }
+  for (const g of data.groups) {
+    if (!g.baseCurrency) g.baseCurrency = 'JPY';
+    if (!g.language) g.language = 'ja';
+    // Ensure dining and travel categories exist on existing groups
+    const groupCats = data.categories.filter((c) => c.groupId === g.id);
+    if (!groupCats.some((c) => c.id === `cat-dining-${g.id}`)) {
+      data.categories.push({
+        id: `cat-dining-${g.id}`,
+        groupId: g.id,
+        name: '外食・レストラン',
+        kind: 'other',
+        trackInventory: false,
+        subcategories: [
+          'レストラン・居酒屋',
+          'カフェ',
+          'ファストフード',
+          '海外レストラン',
+        ],
+        isDefault: true,
+      });
+    }
+    if (!groupCats.some((c) => c.id === `cat-travel-${g.id}`)) {
+      data.categories.push({
+        id: `cat-travel-${g.id}`,
+        groupId: g.id,
+        name: '旅行・お土産',
+        kind: 'other',
+        trackInventory: false,
+        subcategories: ['お土産', '観光・体験', '現地スーパー'],
+        isDefault: true,
+      });
+    }
+  }
+  for (const item of data.items) {
+    if (!item.currency) item.currency = 'JPY';
+    if (typeof item.originalUnitPrice !== 'number') {
+      item.originalUnitPrice = item.unitPrice;
+    }
+    if (typeof item.originalTotalPrice !== 'number') {
+      item.originalTotalPrice = item.totalPrice;
+    }
+    if (typeof item.exchangeRate !== 'number') {
+      item.exchangeRate = 1;
+    }
+  }
+  for (const r of data.receipts) {
+    if (!r.currency) r.currency = 'JPY';
+    if (typeof r.originalTotalAmount !== 'number') {
+      r.originalTotalAmount = r.totalAmount;
+    }
+    if (typeof r.exchangeRate !== 'number') {
+      r.exchangeRate = 1;
+    }
+  }
+  return data;
 }
 
 let cachedStore: StoreData | null = null;
@@ -533,10 +751,10 @@ export function loadStore(): StoreData {
   if (fs.existsSync(STORE_PATH)) {
     try {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-      cachedStore = JSON.parse(raw) as StoreData;
+      cachedStore = migrateStore(JSON.parse(raw) as StoreData);
       return cachedStore;
     } catch {
-      // Fall back to fresh seed if corrupted
+      // Fall back to fresh seed
     }
   }
   const seeded = buildSeedStore();
@@ -552,13 +770,20 @@ export function saveStore(data: StoreData): void {
   fs.renameSync(tmpPath, STORE_PATH);
 }
 
-export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
+export function hashPassword(
+  password: string,
+  existingSalt?: string,
+): { hash: string; salt: string } {
   const salt = existingSalt || crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
   return { hash: derived, salt };
 }
 
-export function verifyPassword(password: string, hash: string, salt: string): boolean {
+export function verifyPassword(
+  password: string,
+  hash: string,
+  salt: string,
+): boolean {
   const derived = crypto.scryptSync(password, salt, 64);
   const storedBuf = Buffer.from(hash, 'hex');
   if (derived.length !== storedBuf.length) return false;
@@ -592,7 +817,9 @@ export function verifyAuthToken(token: string): string | null {
   if (sigBuf.length !== expectedBuf.length) return null;
   if (!crypto.timingSafeEqual(sigBuf, expectedBuf)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as {
+    const parsed = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf-8'),
+    ) as {
       uid?: string;
       exp?: number;
     };
@@ -678,7 +905,11 @@ export function canAccessRecord(
   record: { ownerId: string; groupId: string; visibility: Visibility },
 ): boolean {
   if (record.ownerId === user.id) return true;
-  if (record.visibility === 'shared' && user.groupId && record.groupId === user.groupId) {
+  if (
+    record.visibility === 'shared' &&
+    user.groupId &&
+    record.groupId === user.groupId
+  ) {
     return true;
   }
   return false;
@@ -762,7 +993,14 @@ export function createInviteCode(): string {
 }
 
 export function pickAvatarColor(seed: string): string {
-  const palette = ['#0F766E', '#0369A1', '#4338CA', '#B45309', '#BE185D', '#047857'];
+  const palette = [
+    '#0F766E',
+    '#0369A1',
+    '#4338CA',
+    '#B45309',
+    '#BE185D',
+    '#047857',
+  ];
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;

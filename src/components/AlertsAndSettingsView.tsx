@@ -4,6 +4,7 @@ import {
   Bell,
   Check,
   Copy,
+  Globe,
   Lock,
   Plus,
   RefreshCw,
@@ -11,10 +12,13 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { api, setAuthToken } from '../api';
+import { api, CURRENCY_LIST, setAuthToken } from '../api';
+import { getMessages, LANGUAGE_LABELS } from '../i18n';
 import type {
+  AppLanguage,
   CategoryDef,
   CategoryKind,
+  CurrencyCode,
   FamilyGroup,
   NotificationItem,
   UserProfile,
@@ -148,6 +152,38 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
       await onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '設定の更新に失敗しました');
+    }
+  };
+
+  const handleUpdateMainCurrency = async (baseCurrency: CurrencyCode) => {
+    if (!group) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.updateGroupSettings({ baseCurrency });
+      await onRefresh();
+      setStatusMsg(`メイン通貨を ${baseCurrency} に変更し、集計を再計算しました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '通貨設定の更新に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdateLanguage = async (language: AppLanguage) => {
+    if (!group) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.updateGroupSettings({ language });
+      await onRefresh();
+      setStatusMsg(`表示言語を ${LANGUAGE_LABELS[language]} に変更しました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '言語設定の更新に失敗しました');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -304,8 +340,62 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Family Group & Sync */}
+        {/* Family Group & Sync + App Currency/Language */}
         <div className="lg:col-span-6 space-y-6">
+          {group && (
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Globe className="w-4 h-4 text-teal-700" />
+                <h3 className="text-base font-semibold text-slate-900">
+                  通貨・言語設定
+                </h3>
+              </div>
+              <p className="text-xs text-slate-500">
+                海外旅行中の外貨レシートや外食費を登録しても、ここで選んだメイン通貨へ自動換算して合計を表示します。
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    {getMessages(group.language).mainCurrencyLabel}
+                  </label>
+                  <select
+                    disabled={busy}
+                    value={group.baseCurrency || 'JPY'}
+                    onChange={(e) =>
+                      handleUpdateMainCurrency(e.target.value as CurrencyCode)
+                    }
+                    className="w-full min-h-[42px] px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-sm"
+                  >
+                    {CURRENCY_LIST.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    {getMessages(group.language).languageLabel}
+                  </label>
+                  <select
+                    disabled={busy}
+                    value={group.language || 'ja'}
+                    onChange={(e) =>
+                      handleUpdateLanguage(e.target.value as AppLanguage)
+                    }
+                    className="w-full min-h-[42px] px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-sm"
+                  >
+                    {(Object.keys(LANGUAGE_LABELS) as AppLanguage[]).map((lang) => (
+                      <option key={lang} value={lang}>
+                        {LANGUAGE_LABELS[lang]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>

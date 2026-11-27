@@ -12,9 +12,11 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { api, formatQuantity, formatYen } from '../api';
+import { api, formatMoney, formatQuantity } from '../api';
+import { getMessages } from '../i18n';
 import type {
   CategoryDef,
+  CurrencyCode,
   FamilyGroup,
   InventoryLot,
   NotificationItem,
@@ -69,6 +71,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [editingLot, setEditingLot] = useState<InventoryLot | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+  const t = getMessages(group?.language);
 
   const trackedItems = useMemo(
     () => items.filter((item) => item.trackInventory),
@@ -346,7 +351,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               {lot.totalPrice > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums font-mono">{formatYen(lot.totalPrice)}</span>
+                  <span className="tabular-nums font-mono">
+                    {formatMoney(lot.totalPrice, baseCurrency)}
+                    {lot.currency &&
+                      lot.currency !== baseCurrency &&
+                      lot.originalTotalPrice > 0 && (
+                        <span className="text-slate-400 ml-1">
+                          ({formatMoney(lot.originalTotalPrice, lot.currency)})
+                        </span>
+                      )}
+                  </span>
                 </>
               )}
             </div>
@@ -532,25 +546,25 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-20 md:pb-14">
       {/* Top KPI Summary Strip */}
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">冷蔵庫の在庫</div>
+          <div className="text-xs text-slate-500">{t.fridgeStock}</div>
           <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
             {activeFoodCount}
             <span className="ml-1 text-xs font-normal text-slate-500">品</span>
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">日用品の在庫</div>
+          <div className="text-xs text-slate-500">{t.dailyStock}</div>
           <div className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
             {activeDailyCount}
             <span className="ml-1 text-xs font-normal text-slate-500">品</span>
           </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-2xl p-4">
-          <div className="text-xs text-slate-500">期限・残数注意</div>
+          <div className="text-xs text-slate-500">{t.alertCountLabel}</div>
           <div
             className={`mt-1 text-2xl font-bold tabular-nums ${
               notifications.length > 0 ? 'text-rose-700' : 'text-slate-900'

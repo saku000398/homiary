@@ -16,12 +16,15 @@ import {
 } from 'lucide-react';
 import {
   api,
-  formatYen,
+  CURRENCY_LIST,
+  formatMoney,
   generateSampleReceiptDataUrl,
+  generateSampleTravelReceiptDataUrl,
   readFileAsDataUrl,
 } from '../api';
 import type {
   CategoryDef,
+  CurrencyCode,
   FamilyGroup,
   OcrDraftItem,
   ReceiptFileRef,
@@ -33,6 +36,7 @@ interface ScannerModalProps {
   onClose: () => void;
   group: FamilyGroup | null;
   categories: CategoryDef[];
+  fxRates: Record<CurrencyCode, number>;
   onRegistered: () => Promise<void>;
 }
 
@@ -49,9 +53,20 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   onClose,
   group,
   categories,
+  fxRates,
   onRegistered,
 }) => {
+  const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
   const [activeTab, setActiveTab] = useState<'receipt' | 'barcode' | 'manual'>('receipt');
+  const [txCurrency, setTxCurrency] = useState<CurrencyCode>(baseCurrency);
+  const [customRate, setCustomRate] = useState<string>('');
+
+  const effectiveRate =
+    txCurrency === baseCurrency
+      ? 1
+      : Number(customRate) > 0
+        ? Number(customRate)
+        : fxRates[txCurrency] || 1;
 
   // Receipt OCR state
   const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
@@ -257,6 +272,10 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       );
       setStoreName(res.storeName);
       setPurchaseDate(res.purchaseDate);
+      if (res.currency) {
+        setTxCurrency(res.currency);
+        setCustomRate('');
+      }
       setReceiptTotal(res.totalAmount);
       setSavedFiles(res.savedFiles);
       setDraftItems(res.items.length > 0 ? res.items : [createEmptyDraft()]);
@@ -271,16 +290,244 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     }
   };
 
-  const handleUseSampleReceipt = async () => {
-    const dataUrl = generateSampleReceiptDataUrl();
+  const buildSampleDraftFallback = (kind: 'supermarket' | 'travel_usd') => {
+    const today = new Date().toISOString().slice(0, 10);
+    const findCat = (match: string, fallbackKind: CategoryDef['kind']) =>
+      categories.find((c) => c.name.includes(match)) ||
+      categories.find((c) => c.kind === fallbackKind) ||
+      defaultCat;
+
+    const foodCat = findCat('食材', 'food');
+    const dailyCat = findCat('日用品', 'daily');
+    const clothCat = findCat('衣類', 'clothing');
+    const travelCat = findCat('旅行', 'other');
+
+    if (kind === 'travel_usd') {
+      setStoreName('HONOLULU SOUVENIR & MART');
+      setPurchaseDate(today);
+      setTxCurrency('USD');
+      setCustomRate('');
+      setReceiptTotal(54.5);
+      setDraftItems([
+        {
+          tempId: `sample-usd-1-${Date.now()}`,
+          name: 'マカダミアナッツチョコ',
+          quantity: 2,
+          unit: '個',
+          unitPrice: 9,
+          totalPrice: 18,
+          categoryId: travelCat?.id || '',
+          subcategory: travelCat?.subcategories[0] || 'お土産',
+          trackInventory: false,
+          expirationDate: '',
+          visibility: group?.defaultSharing.ledger || 'shared',
+          confidence: 'high',
+        },
+        {
+          tempId: `sample-usd-2-${Date.now()}`,
+          name: 'コナコーヒー豆 250g',
+          quantity: 1,
+          unit: '袋',
+          unitPrice: 14.5,
+          totalPrice: 14.5,
+          categoryId: foodCat?.id || '',
+          subcategory: foodCat?.subcategories.includes('飲料')
+            ? '飲料'
+            : foodCat?.subcategories[0] || '',
+          trackInventory: true,
+          expirationDate: '',
+          visibility: group?.defaultSharing.food || 'shared',
+          confidence: 'high',
+        },
+        {
+          tempId: `sample-usd-3-${Date.now()}`,
+          name: 'キッズ アロハTシャツ',
+          quantity: 1,
+          unit: '着',
+          unitPrice: 22,
+          totalPrice: 22,
+          categoryId: clothCat?.id || '',
+          subcategory: clothCat?.subcategories[0] || 'トップス',
+          trackInventory: false,
+          expirationDate: '',
+          visibility: group?.defaultSharing.ledger || 'shared',
+          confidence: 'high',
+        },
+      ]);
+      return;
+    }
+
+    setStoreName('スーパーまるよし 中央店');
+    setPurchaseDate(today);
+    setTxCurrency('JPY');
+    setCustomRate('');
+    setReceiptTotal(2432);
+    setDraftItems([
+      {
+        tempId: `sample-jp-1-${Date.now()}`,
+        name: '国産キャベツ',
+        quantity: 1,
+        unit: '玉',
+        unitPrice: 198,
+        totalPrice: 198,
+        categoryId: foodCat?.id || '',
+        subcategory: foodCat?.subcategories.includes('野菜')
+          ? '野菜'
+          : foodCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: new Date(Date.now() + 4 * 86400000).toISOString().slice(0, 10),
+        visibility: group?.defaultSharing.food || 'shared',
+        confidence: 'high',
+      },
+      {
+        tempId: `sample-jp-2-${Date.now()}`,
+        name: '北海道おいしい牛乳 1000ml',
+        quantity: 2,
+        unit: '本',
+        unitPrice: 238,
+        totalPrice: 476,
+        categoryId: foodCat?.id || '',
+        subcategory: foodCat?.subcategories.includes('乳製品・卵')
+          ? '乳製品・卵'
+          : foodCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
+        visibility: group?.defaultSharing.food || 'shared',
+        confidence: 'high',
+      },
+      {
+        tempId: `sample-jp-3-${Date.now()}`,
+        name: '国産豚ロース薄切り 250g',
+        quantity: 250,
+        unit: 'g',
+        unitPrice: 1.8,
+        totalPrice: 450,
+        categoryId: foodCat?.id || '',
+        subcategory: foodCat?.subcategories.includes('肉・魚')
+          ? '肉・魚'
+          : foodCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10),
+        visibility: group?.defaultSharing.food || 'shared',
+        confidence: 'high',
+      },
+      {
+        tempId: `sample-jp-4-${Date.now()}`,
+        name: 'キュキュット 詰替用',
+        quantity: 1,
+        unit: '本',
+        unitPrice: 328,
+        totalPrice: 328,
+        categoryId: dailyCat?.id || '',
+        subcategory: dailyCat?.subcategories.includes('洗剤・掃除')
+          ? '洗剤・掃除'
+          : dailyCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: '',
+        visibility: group?.defaultSharing.daily || 'shared',
+        confidence: 'high',
+      },
+      {
+        tempId: `sample-jp-5-${Date.now()}`,
+        name: '綿混クルーソックス 3足組',
+        quantity: 1,
+        unit: '足',
+        unitPrice: 980,
+        totalPrice: 980,
+        categoryId: clothCat?.id || '',
+        subcategory: clothCat?.subcategories[0] || '靴下・小物',
+        trackInventory: false,
+        expirationDate: '',
+        visibility: group?.defaultSharing.ledger || 'shared',
+        confidence: 'high',
+      },
+    ]);
+  };
+
+  const handleUseSampleReceipt = async (kind: 'supermarket' | 'travel_usd' = 'supermarket') => {
+    const dataUrl =
+      kind === 'travel_usd'
+        ? generateSampleTravelReceiptDataUrl()
+        : generateSampleReceiptDataUrl();
     const sampleFile: PendingUploadFile = {
-      fileName: 'sample-receipt-maruyoshi.png',
+      fileName:
+        kind === 'travel_usd'
+          ? 'sample-receipt-honolulu-usd.png'
+          : 'sample-receipt-maruyoshi.png',
       mimeType: 'image/png',
       dataUrl,
     };
     setPendingFiles([sampleFile]);
     setActiveFileIdx(0);
-    await handleRunOcr([sampleFile]);
+    setOcrLoading(true);
+    setOcrError(null);
+    setOcrWarnings([]);
+    try {
+      const res = await api.ocrReceiptBatch([
+        {
+          fileName: sampleFile.fileName,
+          mimeType: sampleFile.mimeType,
+          base64Data: sampleFile.dataUrl,
+        },
+      ]);
+      setStoreName(res.storeName);
+      setPurchaseDate(res.purchaseDate);
+      if (res.currency) {
+        setTxCurrency(res.currency);
+        setCustomRate('');
+      }
+      setReceiptTotal(res.totalAmount);
+      setSavedFiles(res.savedFiles);
+      setDraftItems(res.items.length > 0 ? res.items : [createEmptyDraft()]);
+      setOcrWarnings(res.warnings || []);
+    } catch {
+      buildSampleDraftFallback(kind);
+      setOcrWarnings([
+        'サンプルレシートの品目を自動展開しました（内容を確認・修正してまとめて登録できます）。',
+      ]);
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const handleFillManualSample = () => {
+    const foodCat = categories.find((c) => c.kind === 'food') || defaultCat;
+    const dailyCat = categories.find((c) => c.kind === 'daily') || defaultCat;
+    setManualStore('近所のドラッグストア・スーパー');
+    setManualDate(new Date().toISOString().slice(0, 10));
+    setTxCurrency('JPY');
+    setManualItems([
+      {
+        tempId: `man-sample-1-${Date.now()}`,
+        name: '新鮮たまご 10個入',
+        quantity: 1,
+        unit: 'パック',
+        unitPrice: 268,
+        totalPrice: 268,
+        categoryId: foodCat?.id || '',
+        subcategory: foodCat?.subcategories.includes('乳製品・卵')
+          ? '乳製品・卵'
+          : foodCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+        visibility: group?.defaultSharing.food || 'shared',
+      },
+      {
+        tempId: `man-sample-2-${Date.now()}`,
+        name: 'キッチンペーパー 4ロール',
+        quantity: 4,
+        unit: 'ロール',
+        unitPrice: 100,
+        totalPrice: 400,
+        categoryId: dailyCat?.id || '',
+        subcategory: dailyCat?.subcategories.includes('キッチン消耗品')
+          ? 'キッチン消耗品'
+          : dailyCat?.subcategories[0] || '',
+        trackInventory: true,
+        expirationDate: '',
+        visibility: group?.defaultSharing.daily || 'shared',
+      },
+    ]);
   };
 
   const handleBarcodeLookup = async (codeOverride?: string) => {
@@ -431,6 +678,8 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         storeName: meta.storeName,
         purchaseDate: meta.purchaseDate,
         totalAmount: meta.totalAmount,
+        currency: txCurrency,
+        exchangeRate: effectiveRate,
         receiptVisibility: meta.receiptVisibility,
         savedFiles: meta.files,
         items: valid.map((i) => ({
@@ -546,10 +795,11 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
-              単価 (円)
+              単価 ({txCurrency})
             </label>
             <input
               type="number"
+              step="any"
               min="0"
               value={item.unitPrice}
               onChange={(e) =>
@@ -562,7 +812,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
           </div>
           <div>
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
-              合計 (円)
+              合計 ({txCurrency})
             </label>
             <input
               type="number"
@@ -754,6 +1004,43 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
             </div>
           )}
 
+          {/* Currency Selector Bar (Multi-Currency / Travel Support) */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-slate-700">支払い通貨:</span>
+              <select
+                value={txCurrency}
+                onChange={(e) => {
+                  setTxCurrency(e.target.value as CurrencyCode);
+                  setCustomRate('');
+                }}
+                className="min-h-[36px] px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs"
+              >
+                {CURRENCY_LIST.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              {txCurrency !== baseCurrency && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600">1 {txCurrency} =</span>
+                  <input
+                    type="number"
+                    step="any"
+                    value={customRate || String(fxRates[txCurrency] || 1)}
+                    onChange={(e) => setCustomRate(e.target.value)}
+                    className="w-24 min-h-[34px] px-2 py-1 bg-white border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                  <span className="text-slate-600">{baseCurrency}</span>
+                </div>
+              )}
+            </div>
+            <span className="text-slate-500">
+              メイン通貨（{baseCurrency}）へ自動換算して集計します
+            </span>
+          </div>
+
           {/* TAB 1: RECEIPT / PDF OCR */}
           {activeTab === 'receipt' && (
             <div className="space-y-5">
@@ -785,11 +1072,21 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 <button
                   type="button"
                   disabled={ocrLoading}
-                  onClick={handleUseSampleReceipt}
-                  className="min-h-[44px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-medium rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                  onClick={() => handleUseSampleReceipt('supermarket')}
+                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4 text-teal-700" />
-                  <span>サンプルレシートでOCRを試す</span>
+                  <span>サンプル: スーパー(円)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={ocrLoading}
+                  onClick={() => handleUseSampleReceipt('travel_usd')}
+                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-sky-700" />
+                  <span>サンプル: 海外土産($)</span>
                 </button>
 
                 {pendingFiles.length > 0 && (
@@ -954,7 +1251,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                         </div>
                         <div>
                           <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                            レシート合計 (円)
+                            レシート合計 ({txCurrency})
                           </label>
                           <input
                             type="number"
@@ -1022,10 +1319,22 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                           <span className="text-sm text-slate-600 tabular-nums">
                             品目合計:{' '}
                             <strong className="text-slate-900">
-                              {formatYen(
+                              {formatMoney(
                                 draftItems.reduce((s, i) => s + (i.totalPrice || 0), 0),
+                                txCurrency,
                               )}
                             </strong>
+                            {txCurrency !== baseCurrency && (
+                              <span className="ml-2 text-xs text-slate-500">
+                                (≈{' '}
+                                {formatMoney(
+                                  draftItems.reduce((s, i) => s + (i.totalPrice || 0), 0) *
+                                    effectiveRate,
+                                  baseCurrency,
+                                )}
+                                )
+                              </span>
+                            )}
                           </span>
                           <button
                             type="button"
@@ -1241,18 +1550,28 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-slate-800">
                   購入品リスト（品名入力で自動分類）
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setManualItems([...manualItems, createEmptyDraft()])}
-                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>行を追加</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFillManualSample}
+                    className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+                    <span>サンプル入力</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManualItems([...manualItems, createEmptyDraft()])}
+                    className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>行を追加</span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-3">
@@ -1265,10 +1584,22 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 <span className="text-sm text-slate-600 tabular-nums">
                   合計:{' '}
                   <strong className="text-slate-900">
-                    {formatYen(
+                    {formatMoney(
                       manualItems.reduce((s, i) => s + (i.totalPrice || 0), 0),
+                      txCurrency,
                     )}
                   </strong>
+                  {txCurrency !== baseCurrency && (
+                    <span className="ml-2 text-xs text-slate-500">
+                      (≈{' '}
+                      {formatMoney(
+                        manualItems.reduce((s, i) => s + (i.totalPrice || 0), 0) *
+                          effectiveRate,
+                        baseCurrency,
+                      )}
+                      )
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"

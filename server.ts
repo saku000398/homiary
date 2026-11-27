@@ -5,9 +5,16 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
+  getRatesToBase,
+  normalizeCurrencyCode,
+  roundMoneyForCurrency,
+  SUPPORTED_CURRENCIES,
+} from './server/fx';
+import {
   classifyItemHeuristic,
   extractExpirationFromPackageWithGemini,
   extractReceiptBatchWithGemini,
+  extractRestaurantBillWithGemini,
 } from './server/gemini';
 import {
   canAccessRecord,
@@ -27,13 +34,16 @@ import {
   type StoredUser,
 } from './server/store';
 import type {
+  AppLanguage,
   CategoryDef,
   CategoryKind,
+  CurrencyCode,
   FamilyGroup,
   InventoryLot,
   OcrDraftItem,
   ReceiptFileRef,
   ReceiptRecord,
+  SplitBillRecord,
   Visibility,
 } from './src/types';
 
@@ -138,6 +148,8 @@ async function startServer() {
         inviteCode: createInviteCode(),
         createdBy: userId,
         members: [],
+        baseCurrency: 'JPY',
+        language: 'ja',
         defaultSharing: {
           food: 'shared',
           daily: 'shared',
@@ -239,6 +251,8 @@ async function startServer() {
             avatarColor,
           },
         ],
+        baseCurrency: 'JPY',
+        language: 'ja',
         defaultSharing: {
           food: 'shared',
           daily: 'shared',
@@ -287,12 +301,15 @@ async function startServer() {
   });
 
   // --- Full Synced State ---
-  app.get('/api/state', authenticate, (req: AuthedRequest, res) => {
+  app.get('/api/state', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const store = loadStore();
     const group = user.groupId
       ? store.groups.find((g) => g.id === user.groupId) || null
       : null;
+
+    const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+    const fxRates = await getRatesToBase(baseCurrency);
 
     const categories = user.groupId
       ? store.categories.filter((c) => c.groupId === user.groupId)
@@ -306,6 +323,10 @@ async function startServer() {
       .filter((r) => canAccessRecord(user, r))
       .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
 
+    const splitBills = store.splitBills
+      .filter((sb) => sb.groupId === user.groupId)
+      .sort((a, b) => b.date.localeCompare(a.date));
+
     const notifications = computeNotifications(items, group);
 
     res.json({
@@ -314,9 +335,17 @@ async function startServer() {
       categories,
       items,
       receipts,
+      splitBills,
       notifications,
+      fxRates,
       syncedAt: new Date().toISOString(),
     });
+  });
+
+  app.get('/api/fx/rates', authenticate, async (req: AuthedRequest, res) => {
+    const base = normalizeCurrencyCode(String(req.query.base || 'JPY'));
+    const rates = await getRatesToBase(base);
+    res.json({ base, rates });
   });
 
   // --- Family Group Routes ---
@@ -355,6 +384,8 @@ async function startServer() {
           avatarColor: storedUser.avatarColor,
         },
       ],
+      baseCurrency: 'JPY',
+      language: 'ja',
       defaultSharing: {
         food: 'shared',
         daily: 'shared',
@@ -420,7 +451,7 @@ async function startServer() {
     res.json({ group: targetGroup });
   });
 
-  app.patch('/api/group/settings', authenticate, (req: AuthedRequest, res) => {
+  app.patch('/api/group/settings', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     if (!user.groupId) {
       res.status(400).json({ error: '家族グループに所属していません。' });
@@ -433,14 +464,51 @@ async function startServer() {
       return;
     }
 
-    const { name, defaultSharing, defaultAlerts } = req.body as {
+    const { name, baseCurrency, language, defaultSharing, defaultAlerts } = req.body as {
       name?: string;
+      baseCurrency?: CurrencyCode;
+      language?: AppLanguage;
       defaultSharing?: Partial<FamilyGroup['defaultSharing']>;
       defaultAlerts?: Partial<FamilyGroup['defaultAlerts']>;
     };
 
     if (typeof name === 'string' && name.trim()) {
       group.name = name.trim().slice(0, 60);
+    }
+    if (
+      language === 'ja' ||
+      language === 'en' ||
+      language === 'zh' ||
+      language === 'ko'
+    ) {
+      group.language = language;
+    }
+    if (
+      baseCurrency &&
+      SUPPORTED_CURRENCIES.includes(baseCurrency) &&
+      baseCurrency !== group.baseCurrency
+    ) {
+      group.baseCurrency = baseCurrency;
+      const newRates = await getRatesToBase(baseCurrency);
+      for (const item of store.items) {
+        if (item.groupId !== group.id) continue;
+        const r = newRates[item.currency] || 1;
+        item.exchangeRate = r;
+        item.unitPrice = roundMoneyForCurrency(item.originalUnitPrice * r, baseCurrency);
+        item.totalPrice = roundMoneyForCurrency(item.originalTotalPrice * r, baseCurrency);
+      }
+      for (const rcpt of store.receipts) {
+        if (rcpt.groupId !== group.id) continue;
+        const r = newRates[rcpt.currency] || 1;
+        rcpt.exchangeRate = r;
+        rcpt.totalAmount = roundMoneyForCurrency(rcpt.originalTotalAmount * r, baseCurrency);
+      }
+      for (const sb of store.splitBills) {
+        if (sb.groupId !== group.id) continue;
+        const r = newRates[sb.currency] || 1;
+        sb.exchangeRate = r;
+        sb.baseCurrencyTotal = roundMoneyForCurrency(sb.calculatedTotal * r, baseCurrency);
+      }
     }
     if (defaultSharing) {
       for (const key of ['food', 'daily', 'ledger', 'receipt'] as const) {
@@ -618,12 +686,15 @@ async function startServer() {
           : matchedCat.subcategories[0] || '';
 
         const qty = Number(raw.quantity) > 0 ? Number(raw.quantity) : 1;
-        const total = Math.max(0, Math.round(Number(raw.totalPrice) || 0));
+        const total = roundMoneyForCurrency(
+          Math.max(0, Number(raw.totalPrice) || 0),
+          extracted.currency,
+        );
         const unitPrice =
           Number(raw.unitPrice) > 0
-            ? Math.round(Number(raw.unitPrice))
+            ? roundMoneyForCurrency(Number(raw.unitPrice), extracted.currency)
             : qty > 0
-              ? Math.round(total / qty)
+              ? roundMoneyForCurrency(total / qty, extracted.currency)
               : total;
 
         return {
@@ -647,6 +718,7 @@ async function startServer() {
       res.json({
         storeName: extracted.storeName,
         purchaseDate: extracted.purchaseDate,
+        currency: extracted.currency,
         totalAmount: extracted.totalAmount,
         items: draftItems,
         savedFiles,
@@ -659,6 +731,32 @@ async function startServer() {
         error: message,
         savedFiles,
       });
+    }
+  });
+
+  app.post('/api/ocr/restaurant', authenticate, async (req: AuthedRequest, res) => {
+    const { files } = req.body as {
+      files?: { fileName: string; mimeType: string; base64Data: string }[];
+    };
+    if (!Array.isArray(files) || files.length === 0) {
+      res.status(400).json({ error: '飲食店レシート画像を選択してください。' });
+      return;
+    }
+    for (const f of files) {
+      if (!ALLOWED_MIME_TYPES.has(f.mimeType)) {
+        res.status(400).json({
+          error: `非対応のファイル形式です (${f.mimeType})。`,
+        });
+        return;
+      }
+    }
+    try {
+      const result = await extractRestaurantBillWithGemini(files);
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : '飲食レシートのOCR読み取りに失敗しました。';
+      res.status(502).json({ error: message });
     }
   });
 
@@ -795,7 +893,7 @@ async function startServer() {
   });
 
   // --- Items & Receipts Batch Registration ---
-  app.post('/api/items/batch', authenticate, (req: AuthedRequest, res) => {
+  app.post('/api/items/batch', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     if (!user.groupId) {
       res.status(400).json({ error: 'グループに所属してから登録してください。' });
@@ -805,6 +903,8 @@ async function startServer() {
       storeName,
       purchaseDate,
       totalAmount,
+      currency,
+      exchangeRate,
       receiptVisibility,
       savedFiles,
       items,
@@ -812,6 +912,8 @@ async function startServer() {
       storeName?: string;
       purchaseDate?: string;
       totalAmount?: number;
+      currency?: CurrencyCode;
+      exchangeRate?: number;
       receiptVisibility?: Visibility;
       savedFiles?: ReceiptFileRef[];
       items?: {
@@ -838,6 +940,14 @@ async function startServer() {
 
     const store = loadStore();
     const group = store.groups.find((g) => g.id === user.groupId) || null;
+    const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+    const txCurrency = normalizeCurrencyCode(currency || baseCurrency);
+    const fxRates = await getRatesToBase(baseCurrency);
+    const rate =
+      typeof exchangeRate === 'number' && exchangeRate > 0
+        ? exchangeRate
+        : fxRates[txCurrency] || 1;
+
     const categories = store.categories.filter((c) => c.groupId === user.groupId);
     const nowIso = new Date().toISOString();
     const todayStr = nowIso.slice(0, 10);
@@ -860,13 +970,21 @@ async function startServer() {
         classifyItemHeuristic(itemName, categories).category;
 
       const qty = roundQty(Number(raw.quantity) > 0 ? Number(raw.quantity) : 1);
-      const total = Math.max(0, Math.round(Number(raw.totalPrice) || 0));
-      const unitPrice =
+      const origTotal = roundMoneyForCurrency(
+        Math.max(0, Number(raw.totalPrice) || 0),
+        txCurrency,
+      );
+      const origUnitPrice =
         Number(raw.unitPrice) > 0
-          ? Math.round(Number(raw.unitPrice))
+          ? roundMoneyForCurrency(Number(raw.unitPrice), txCurrency)
           : qty > 0
-            ? Math.round(total / qty)
-            : total;
+            ? roundMoneyForCurrency(origTotal / qty, txCurrency)
+            : origTotal;
+      const finalOrigTotal =
+        origTotal > 0 ? origTotal : roundMoneyForCurrency(origUnitPrice * qty, txCurrency);
+
+      const convertedUnitPrice = roundMoneyForCurrency(origUnitPrice * rate, baseCurrency);
+      const convertedTotalPrice = roundMoneyForCurrency(finalOrigTotal * rate, baseCurrency);
 
       const itemDate =
         raw.purchaseDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.purchaseDate)
@@ -896,8 +1014,12 @@ async function startServer() {
         initialQuantity: qty,
         remainingQuantity: qty,
         unit: (raw.unit || '個').trim().slice(0, 16),
-        unitPrice,
-        totalPrice: total || Math.round(unitPrice * qty),
+        unitPrice: convertedUnitPrice,
+        totalPrice: convertedTotalPrice,
+        currency: txCurrency,
+        originalUnitPrice: origUnitPrice,
+        originalTotalPrice: finalOrigTotal,
+        exchangeRate: rate,
         purchaseDate: itemDate,
         expirationDate: expDate,
         visibility,
@@ -922,10 +1044,17 @@ async function startServer() {
 
     let createdReceipt: ReceiptRecord | null = null;
     if (receiptId) {
-      const computedTotal =
+      const origReceiptTotal =
         Number(totalAmount) > 0
-          ? Math.round(Number(totalAmount))
-          : createdItems.reduce((sum, i) => sum + i.totalPrice, 0);
+          ? roundMoneyForCurrency(Number(totalAmount), txCurrency)
+          : roundMoneyForCurrency(
+              createdItems.reduce((sum, i) => sum + i.originalTotalPrice, 0),
+              txCurrency,
+            );
+      const convertedReceiptTotal = roundMoneyForCurrency(
+        origReceiptTotal * rate,
+        baseCurrency,
+      );
 
       const rVis: Visibility =
         receiptVisibility === 'personal' || receiptVisibility === 'shared'
@@ -939,7 +1068,10 @@ async function startServer() {
         ownerName: user.name,
         storeName: (storeName || '').trim() || '手入力 / スキャン購入',
         purchaseDate: baseDate,
-        totalAmount: computedTotal,
+        totalAmount: convertedReceiptTotal,
+        currency: txCurrency,
+        originalTotalAmount: origReceiptTotal,
+        exchangeRate: rate,
         visibility: rVis,
         files: Array.isArray(savedFiles) ? savedFiles : [],
         itemIds: createdItems.map((i) => i.id),
@@ -950,6 +1082,147 @@ async function startServer() {
 
     saveStore(store);
     res.status(201).json({ items: createdItems, receipt: createdReceipt });
+  });
+
+  // --- Split-Bill Calculation & Ledger Logging ---
+  app.post('/api/split-bills', authenticate, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: 'グループに所属してから保存してください。' });
+      return;
+    }
+
+    const {
+      title,
+      date,
+      currency,
+      exchangeRate,
+      receiptExpectedTotal,
+      extraFee,
+      roundingUnit,
+      participants,
+      sharedItems,
+      personalItems,
+      summaries,
+      calculatedTotal,
+      recordMode,
+      recordParticipantId,
+      visibility,
+    } = req.body as Omit<
+      SplitBillRecord,
+      'id' | 'groupId' | 'ownerId' | 'ownerName' | 'baseCurrencyTotal' | 'recordedToLedger' | 'createdAt'
+    > & {
+      recordMode?: 'none' | 'my_share' | 'full_total';
+      recordParticipantId?: string;
+      visibility?: Visibility;
+    };
+
+    const store = loadStore();
+    const group = store.groups.find((g) => g.id === user.groupId) || null;
+    const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+    const txCurrency = normalizeCurrencyCode(currency || baseCurrency);
+    const fxRates = await getRatesToBase(baseCurrency);
+    const rate =
+      typeof exchangeRate === 'number' && exchangeRate > 0
+        ? exchangeRate
+        : fxRates[txCurrency] || 1;
+
+    const nowIso = new Date().toISOString();
+    const safeDate =
+      date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : nowIso.slice(0, 10);
+    const baseCurrencyTotal = roundMoneyForCurrency(
+      (Number(calculatedTotal) || 0) * rate,
+      baseCurrency,
+    );
+
+    const record: SplitBillRecord = {
+      id: `split-${crypto.randomBytes(6).toString('hex')}`,
+      groupId: user.groupId,
+      ownerId: user.id,
+      ownerName: user.name,
+      title: (title || '').trim() || '食事・割り勘',
+      date: safeDate,
+      currency: txCurrency,
+      exchangeRate: rate,
+      receiptExpectedTotal:
+        typeof receiptExpectedTotal === 'number' ? receiptExpectedTotal : null,
+      extraFee: Number(extraFee) || 0,
+      roundingUnit: roundingUnit === 10 || roundingUnit === 100 ? roundingUnit : 1,
+      participants: Array.isArray(participants) ? participants : [],
+      sharedItems: Array.isArray(sharedItems) ? sharedItems : [],
+      personalItems: Array.isArray(personalItems) ? personalItems : [],
+      summaries: Array.isArray(summaries) ? summaries : [],
+      calculatedTotal: Number(calculatedTotal) || 0,
+      baseCurrencyTotal,
+      recordedToLedger: Boolean(recordMode && recordMode !== 'none'),
+      createdAt: nowIso,
+    };
+
+    store.splitBills.push(record);
+
+    let createdLedgerItem: InventoryLot | null = null;
+    if (recordMode && recordMode !== 'none') {
+      const targetSummary =
+        record.summaries.find((s) => s.participantId === recordParticipantId) ||
+        record.summaries.find((s) => s.isPayer) ||
+        record.summaries[0];
+
+      const origAmount =
+        recordMode === 'full_total'
+          ? record.calculatedTotal
+          : targetSummary?.roundedTotal || record.calculatedTotal;
+
+      const convertedAmount = roundMoneyForCurrency(origAmount * rate, baseCurrency);
+
+      const categories = store.categories.filter((c) => c.groupId === user.groupId);
+      const diningCat =
+        categories.find((c) => c.name.includes('外食')) ||
+        categories.find((c) => c.kind === 'other') ||
+        categories[0];
+
+      const vis: Visibility =
+        visibility === 'personal' || visibility === 'shared'
+          ? visibility
+          : group?.defaultSharing.ledger || 'shared';
+
+      createdLedgerItem = {
+        id: `item-${crypto.randomBytes(6).toString('hex')}`,
+        groupId: user.groupId,
+        ownerId: user.id,
+        ownerName: user.name,
+        itemName:
+          recordMode === 'full_total'
+            ? `${record.title}（立て替え全額）`
+            : `${record.title}（割り勘・自分負担分）`,
+        categoryId: diningCat.id,
+        categoryName: diningCat.name,
+        categoryKind: diningCat.kind,
+        subcategory: diningCat.subcategories[0] || 'レストラン・居酒屋',
+        initialQuantity: 1,
+        remainingQuantity: 1,
+        unit: '回',
+        unitPrice: convertedAmount,
+        totalPrice: convertedAmount,
+        currency: txCurrency,
+        originalUnitPrice: origAmount,
+        originalTotalPrice: origAmount,
+        exchangeRate: rate,
+        purchaseDate: safeDate,
+        expirationDate: null,
+        visibility: vis,
+        alertThreshold: null,
+        receiptId: null,
+        barcode: null,
+        trackInventory: false,
+        usageHistory: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      store.items.push(createdLedgerItem);
+    }
+
+    saveStore(store);
+    res.status(201).json({ splitBill: record, ledgerItem: createdLedgerItem });
   });
 
   app.post('/api/items/:id/use', authenticate, (req: AuthedRequest, res) => {
