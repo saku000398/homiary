@@ -2,15 +2,16 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Clock,
   Edit3,
   History,
   Lock,
+  Minus,
   Search,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { api, formatMoney, formatQuantity } from '../api';
 import { getMessages } from '../i18n';
@@ -22,6 +23,10 @@ import type {
   NotificationItem,
   UserProfile,
 } from '../types';
+import {
+  formatSimpleQuantity,
+  getSimplifiedItemMetrics,
+} from '../utils/itemDisplay';
 
 interface InventoryViewProps {
   user: UserProfile;
@@ -60,17 +65,28 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   onRefresh,
   onOpenScanner,
 }) => {
-  const [filterKind, setFilterKind] = useState<'all' | 'food' | 'daily' | 'alerts' | 'empty'>('all');
+  const [displayMode, setDisplayMode] = useState<'simple' | 'detailed'>('simple');
+  const [filterKind, setFilterKind] = useState<
+    'all' | 'food' | 'daily' | 'alerts' | 'empty'
+  >('all');
   const [groupByItem, setGroupByItem] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<
+    Record<string, boolean>
+  >({});
   const [customUseLotId, setCustomUseLotId] = useState<string | null>(null);
   const [customUseAmount, setCustomUseAmount] = useState('0.5');
   const [customUseNote, setCustomUseNote] = useState('');
   const [editingLot, setEditingLot] = useState<InventoryLot | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  // Detail modal state (stores live lot IDs so refreshes update modal in place)
+  const [detailTarget, setDetailTarget] = useState<{
+    title: string;
+    lotIds: string[];
+  } | null>(null);
 
   const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
   const t = getMessages(group?.language);
@@ -98,13 +114,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           if (filterKind === 'alerts' && !alertItemIds.has(item.id)) return false;
         }
         if (q) {
-          const hay = `${item.itemName} ${item.categoryName} ${item.subcategory}`.toLowerCase();
+          const metrics = getSimplifiedItemMetrics(item);
+          const hay =
+            `${item.itemName} ${metrics.simpleName} ${item.categoryName} ${item.subcategory}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
       })
       .sort((a, b) => {
-        // Expiring soonest first, then purchase date
         if (a.expirationDate && b.expirationDate) {
           return a.expirationDate.localeCompare(b.expirationDate);
         }
@@ -114,6 +131,45 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       });
   }, [trackedItems, filterKind, searchQuery, alertItemIds]);
 
+  // Simple View groups: collapse brands/prefixes (e.g. 北海道おいしい牛乳 + 北海道ジャージー牛乳 -> 牛乳 2L)
+  const simpleEntries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        simpleName: string;
+        displayUnit: string;
+        totalDisplayQty: number;
+        reduceStepDisplay: number;
+        reduceStepLabel: string;
+        lots: InventoryLot[];
+      }
+    >();
+
+    for (const lot of filteredLots) {
+      const m = getSimplifiedItemMetrics(lot);
+      const key = `${m.simpleName}__${m.displayUnit}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.totalDisplayQty =
+          Math.round((existing.totalDisplayQty + m.displayQty) * 1000) / 1000;
+        existing.lots.push(lot);
+      } else {
+        map.set(key, {
+          key,
+          simpleName: m.simpleName,
+          displayUnit: m.displayUnit,
+          totalDisplayQty: m.displayQty,
+          reduceStepDisplay: m.reduceStepDisplay,
+          reduceStepLabel: m.reduceStepLabel,
+          lots: [lot],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [filteredLots]);
+
+  // Detailed View groups by exact itemName + unit
   const groupedEntries = useMemo(() => {
     const map = new Map<string, InventoryLot[]>();
     for (const lot of filteredLots) {
@@ -140,7 +196,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     (i) => i.remainingQuantity > 0 && i.categoryKind === 'daily',
   ).length;
 
-  const handleQuickUse = async (lot: InventoryLot, amount: number, note?: string) => {
+  const liveDetailLots = useMemo(() => {
+    if (!detailTarget) return [];
+    const idSet = new Set(detailTarget.lotIds);
+    return items.filter((i) => idSet.has(i.id));
+  }, [detailTarget, items]);
+
+  const handleQuickUse = async (
+    lot: InventoryLot,
+    amount: number,
+    note?: string,
+  ) => {
     setFeedbackError(null);
     setBusyId(lot.id);
     try {
@@ -151,6 +217,38 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleSimpleReduce = async (
+    e: React.MouseEvent,
+    entry: (typeof simpleEntries)[number],
+  ) => {
+    e.stopPropagation();
+    if (filterKind === 'empty') {
+      const lot = entry.lots[0];
+      if (!lot) return;
+      await handleQuickUse(lot, -1, '1つ戻す');
+      return;
+    }
+
+    const activeLot =
+      entry.lots.find((l) => l.remainingQuantity > 0) || entry.lots[0];
+    if (!activeLot) return;
+
+    const metrics = getSimplifiedItemMetrics(activeLot);
+    const deltaInLotUnit =
+      metrics.lotUnitToDisplayFactor > 0
+        ? entry.reduceStepDisplay / metrics.lotUnitToDisplayFactor
+        : entry.reduceStepDisplay;
+    const clampedDelta = Math.min(
+      activeLot.remainingQuantity,
+      Math.round(deltaInLotUnit * 1000) / 1000,
+    );
+    await handleQuickUse(
+      activeLot,
+      clampedDelta > 0 ? clampedDelta : activeLot.remainingQuantity,
+      `簡易表示 (${entry.reduceStepLabel})`,
+    );
   };
 
   const handleCustomUseSubmit = async (lot: InventoryLot) => {
@@ -173,7 +271,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       });
       await onRefresh();
     } catch (err) {
-      setFeedbackError(err instanceof Error ? err.message : '共有設定の変更に失敗しました');
+      setFeedbackError(
+        err instanceof Error ? err.message : '共有設定の変更に失敗しました',
+      );
     } finally {
       setBusyId(null);
     }
@@ -210,6 +310,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     try {
       await api.deleteItem(id);
       setConfirmDeleteId(null);
+      if (detailTarget && detailTarget.lotIds.length <= 1) {
+        setDetailTarget(null);
+      }
       await onRefresh();
     } catch (err) {
       setFeedbackError(err instanceof Error ? err.message : '削除に失敗しました');
@@ -258,7 +361,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             type="button"
             disabled={busyId === lot.id}
             onClick={() =>
-              handleQuickUse(lot, Math.min(p.amount, lot.remainingQuantity), p.label)
+              handleQuickUse(
+                lot,
+                Math.min(p.amount, lot.remainingQuantity),
+                p.label,
+              )
             }
             className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
@@ -279,7 +386,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     );
   };
 
-  const renderLotRow = (lot: InventoryLot, nested = false) => {
+  /**
+   * Renders a lot inside either Detailed List (hideMeta=true so category/owner/sharing stay hidden)
+   * or inside the Detail Modal (hideMeta=false so all metadata & history are visible).
+   */
+  const renderLotRow = (
+    lot: InventoryLot,
+    nested = false,
+    hideMeta = true,
+  ) => {
     const daysLeft = getDaysUntil(lot.expirationDate);
     const defaultFoodDays = group?.defaultAlerts.foodExpiryDays ?? 3;
     const defaultDailyMin = group?.defaultAlerts.dailyMinQty ?? 1;
@@ -309,63 +424,70 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              {!nested && (
-                <h3 className="text-base font-semibold text-slate-900 truncate">
+              {(!nested || !hideMeta) && (
+                <h3
+                  onClick={() => {
+                    if (hideMeta) {
+                      setDetailTarget({ title: lot.itemName, lotIds: [lot.id] });
+                    }
+                  }}
+                  className={`text-base font-semibold text-slate-900 truncate ${
+                    hideMeta ? 'cursor-pointer hover:text-teal-700' : ''
+                  }`}
+                >
                   {lot.itemName}
                 </h3>
               )}
-              {nested && (
+              {nested && hideMeta && (
                 <span className="text-sm font-medium text-slate-800 tabular-nums">
                   購入日 {lot.purchaseDate}
                 </span>
               )}
             </div>
 
-            {/* Zero-Pill Metadata Line */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-              {!nested && (
-                <>
-                  <span>{lot.categoryName}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{lot.subcategory}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">購入 {lot.purchaseDate}</span>
-                  <span aria-hidden="true">·</span>
-                </>
-              )}
-              <span>登録: {lot.ownerName}</span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1">
-                {lot.visibility === 'shared' ? (
+            {/* Category, Owner, Visibility are ONLY rendered inside the Detail Modal (hideMeta === false) */}
+            {!hideMeta && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                <span>{lot.categoryName}</span>
+                <span aria-hidden="true">·</span>
+                <span>{lot.subcategory}</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">購入 {lot.purchaseDate}</span>
+                <span aria-hidden="true">·</span>
+                <span>登録: {lot.ownerName}</span>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1">
+                  {lot.visibility === 'shared' ? (
+                    <>
+                      <Users className="w-3.5 h-3.5 text-teal-700" />
+                      <span>家族共有</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-slate-500" />
+                      <span>本人用</span>
+                    </>
+                  )}
+                </span>
+                {lot.totalPrice > 0 && (
                   <>
-                    <Users className="w-3.5 h-3.5 text-teal-700" />
-                    <span>家族共有</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 text-slate-500" />
-                    <span>本人用</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums font-mono">
+                      {formatMoney(lot.totalPrice, baseCurrency)}
+                      {lot.currency &&
+                        lot.currency !== baseCurrency &&
+                        lot.originalTotalPrice > 0 && (
+                          <span className="text-slate-400 ml-1">
+                            ({formatMoney(lot.originalTotalPrice, lot.currency)})
+                          </span>
+                        )}
+                    </span>
                   </>
                 )}
-              </span>
-              {lot.totalPrice > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums font-mono">
-                    {formatMoney(lot.totalPrice, baseCurrency)}
-                    {lot.currency &&
-                      lot.currency !== baseCurrency &&
-                      lot.originalTotalPrice > 0 && (
-                        <span className="text-slate-400 ml-1">
-                          ({formatMoney(lot.originalTotalPrice, lot.currency)})
-                        </span>
-                      )}
-                  </span>
-                </>
-              )}
-            </div>
+              </div>
+            )}
 
-            {/* Explicit State Label with Icon (No Hue-Only, No Pill) */}
+            {/* Explicit Expiry / Low Stock State Label */}
             {(lot.expirationDate || isLowStock) && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-xs font-medium">
                 {lot.expirationDate && (
@@ -419,65 +541,78 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           {renderQuickButtons(lot)}
 
           <div className="flex items-center gap-1 self-end sm:self-auto">
-            {lot.ownerId === user.id && (
+            {hideMeta ? (
               <button
                 type="button"
-                onClick={() => handleToggleVisibility(lot)}
-                title="共有設定を切り替え"
-                className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                onClick={() =>
+                  setDetailTarget({ title: lot.itemName, lotIds: [lot.id] })
+                }
+                className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
               >
-                {lot.visibility === 'shared' ? (
-                  <Users className="w-3.5 h-3.5 text-teal-700" />
-                ) : (
-                  <Lock className="w-3.5 h-3.5" />
-                )}
-                <span>{lot.visibility === 'shared' ? '共有中' : '本人用'}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() =>
-                setExpandedHistoryIds((prev) => ({ ...prev, [lot.id]: !prev[lot.id] }))
-              }
-              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>履歴({lot.usageHistory.length})</span>
-              {showHistory ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setEditingLot(lot)}
-              aria-label="編集"
-              className="min-h-[38px] min-w-[38px] p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <Edit3 className="w-4 h-4" />
-            </button>
-
-            {confirmDeleteId === lot.id ? (
-              <button
-                type="button"
-                onClick={() => handleDelete(lot.id)}
-                className="min-h-[38px] px-2.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5" />
-                <span>削除確定</span>
+                <span>詳細</span>
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteId(lot.id)}
-                aria-label="削除"
-                className="min-h-[38px] min-w-[38px] p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
+              <>
+                {lot.ownerId === user.id && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleVisibility(lot)}
+                    title="共有設定を切り替え"
+                    className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    {lot.visibility === 'shared' ? (
+                      <Users className="w-3.5 h-3.5 text-teal-700" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" />
+                    )}
+                    <span>{lot.visibility === 'shared' ? '共有中' : '本人用'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedHistoryIds((prev) => ({
+                      ...prev,
+                      [lot.id]: !prev[lot.id],
+                    }))
+                  }
+                  className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>履歴({lot.usageHistory.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEditingLot(lot)}
+                  aria-label="編集"
+                  className="min-h-[38px] min-w-[38px] p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                >
+                  <Edit3 className="w-4 h-4" />
+                </button>
+
+                {confirmDeleteId === lot.id ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(lot.id)}
+                    className="min-h-[38px] px-2.5 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>削除確定</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteId(lot.id)}
+                    aria-label="削除"
+                    className="min-h-[38px] min-w-[38px] p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -512,10 +647,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           </div>
         )}
 
-        {/* Usage History */}
-        {showHistory && (
+        {/* Usage History (only shown inside Detail Modal when expanded or single-lot detail) */}
+        {!hideMeta && (showHistory || nested || lot.usageHistory.length > 0) && (
           <div className="pt-3 border-t border-slate-100 space-y-2">
-            <div className="text-xs font-semibold text-slate-700">使用履歴</div>
+            <div className="text-xs font-semibold text-slate-700">
+              使用履歴 ({lot.usageHistory.length}件)
+            </div>
             {lot.usageHistory.length === 0 ? (
               <p className="text-xs text-slate-400">まだ使用履歴がありません。</p>
             ) : (
@@ -577,7 +714,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       </div>
 
       {/* Controls & Search */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl overflow-x-auto">
           {(
             [
@@ -603,24 +740,53 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 md:w-60">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 min-w-[180px] md:w-56">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="品目名・カテゴリで検索"
+              placeholder="品目名で検索"
               className="w-full min-h-[42px] pl-9 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
-          <button
-            type="button"
-            onClick={() => setGroupByItem(!groupByItem)}
-            className="min-h-[42px] px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-medium text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {groupByItem ? '品目別表示' : 'ロット順'}
-          </button>
+
+          {/* Simple vs Detailed Mode Toggle */}
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl shrink-0">
+            <button
+              type="button"
+              onClick={() => setDisplayMode('simple')}
+              className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                displayMode === 'simple'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              簡易表示
+            </button>
+            <button
+              type="button"
+              onClick={() => setDisplayMode('detailed')}
+              className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                displayMode === 'detailed'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              詳細表示
+            </button>
+          </div>
+
+          {displayMode === 'detailed' && (
+            <button
+              type="button"
+              onClick={() => setGroupByItem(!groupByItem)}
+              className="min-h-[42px] px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-medium text-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {groupByItem ? '品目別表示' : 'ロット順'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -647,11 +813,71 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             購入品を登録する
           </button>
         </div>
+      ) : displayMode === 'simple' ? (
+        /* SIMPLE VIEW: Simplified Name + Aggregated Quantity + Quick Reduce Button only (tap row for full detail modal) */
+        <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
+          {simpleEntries.map((entry) => {
+            const busy = entry.lots.some((l) => l.id === busyId);
+            return (
+              <div
+                key={entry.key}
+                role="button"
+                tabIndex={0}
+                onClick={() =>
+                  setDetailTarget({
+                    title: entry.simpleName,
+                    lotIds: entry.lots.map((l) => l.id),
+                  })
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setDetailTarget({
+                      title: entry.simpleName,
+                      lotIds: entry.lots.map((l) => l.id),
+                    });
+                  }
+                }}
+                className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/90 active:bg-slate-100/80 transition-colors cursor-pointer"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="text-base font-semibold text-slate-900 truncate block">
+                    {entry.simpleName}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <span className="text-lg font-bold text-slate-900 font-mono tabular-nums">
+                    {formatSimpleQuantity(entry.totalDisplayQty, entry.displayUnit)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={(e) => handleSimpleReduce(e, entry)}
+                    aria-label={`${entry.simpleName}を${filterKind === 'empty' ? '戻す' : '減らす'}`}
+                    className="min-h-[40px] px-3 py-1.5 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-50 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  >
+                    {filterKind === 'empty' ? (
+                      <span>+1戻す</span>
+                    ) : (
+                      <>
+                        <Minus className="w-3.5 h-3.5" />
+                        <span className="tabular-nums">
+                          {entry.reduceStepLabel.replace(/^-/, '')}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : groupByItem ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           {groupedEntries.map(({ key, primary, lots, totalRemaining }) => {
             if (lots.length === 1) {
-              return renderLotRow(primary, false);
+              return renderLotRow(primary, false, true);
             }
             return (
               <div
@@ -660,11 +886,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-base font-semibold text-slate-900 truncate">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetailTarget({
+                          title: primary.itemName,
+                          lotIds: lots.map((l) => l.id),
+                        })
+                      }
+                      className="text-base font-semibold text-slate-900 hover:text-teal-700 truncate text-left cursor-pointer"
+                    >
                       {primary.itemName}
-                    </h3>
+                    </button>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      {primary.categoryName} · {primary.subcategory} · {lots.length}ロット（購入日/期限別に管理中）
+                      {lots.length}ロット（購入日/期限別に管理中）
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -673,14 +908,50 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     </div>
                   </div>
                 </div>
-                {lots.map((lot) => renderLotRow(lot, true))}
+                {lots.map((lot) => renderLotRow(lot, true, true))}
               </div>
             );
           })}
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-          {filteredLots.map((lot) => renderLotRow(lot, false))}
+          {filteredLots.map((lot) => renderLotRow(lot, false, true))}
+        </div>
+      )}
+
+      {/* Item Detail Modal (Opened on tap in Simple View or 詳細 in Detailed View) */}
+      {detailTarget && liveDetailLots.length > 0 && (
+        <div
+          onClick={() => setDetailTarget(null)}
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 shrink-0">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900">
+                  {detailTarget.title}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  登録品目・カテゴリ・登録者・共有設定・使用履歴（{liveDetailLots.length}ロット）
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailTarget(null)}
+                aria-label="閉じる"
+                className="min-h-[44px] min-w-[44px] p-2 text-slate-500 hover:text-slate-900 rounded-xl inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 bg-slate-50">
+              {liveDetailLots.map((lot) => renderLotRow(lot, false, false))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -688,10 +959,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {editingLot && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <h3 className="text-lg font-semibold text-slate-900">在庫アイテムを編集</h3>
+            <h3 className="text-lg font-semibold text-slate-900">
+              在庫アイテムを編集
+            </h3>
             <form onSubmit={handleSaveEdit} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">品目名</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  品目名
+                </label>
                 <input
                   type="text"
                   required
@@ -705,7 +980,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">カテゴリ</label>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    カテゴリ
+                  </label>
                   <select
                     value={editingLot.categoryId}
                     onChange={(e) => {
@@ -733,7 +1010,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <select
                     value={editingLot.subcategory}
                     onChange={(e) =>
-                      setEditingLot({ ...editingLot, subcategory: e.target.value })
+                      setEditingLot({
+                        ...editingLot,
+                        subcategory: e.target.value,
+                      })
                     }
                     className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-xl text-sm bg-white"
                   >
@@ -751,7 +1031,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">残数</label>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    残数
+                  </label>
                   <input
                     type="number"
                     step="any"
@@ -767,7 +1049,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">単位</label>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    単位
+                  </label>
                   <input
                     type="text"
                     value={editingLot.unit}
@@ -798,7 +1082,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    通知基準（{editingLot.categoryKind === 'food' ? '何日前' : '残数以下'}）
+                    通知基準（
+                    {editingLot.categoryKind === 'food' ? '何日前' : '残数以下'}）
                   </label>
                   <input
                     type="number"
