@@ -1,0 +1,1170 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  classifyItemHeuristic,
+  extractExpirationFromPackageWithGemini,
+  extractReceiptBatchWithGemini,
+} from './server/gemini';
+import {
+  canAccessRecord,
+  computeNotifications,
+  createDefaultCategories,
+  createInviteCode,
+  hashPassword,
+  loadStore,
+  pickAvatarColor,
+  resolveSafeUploadPath,
+  sanitizeUser,
+  saveStore,
+  saveUploadedFile,
+  signAuthToken,
+  verifyAuthToken,
+  verifyPassword,
+  type StoredUser,
+} from './server/store';
+import type {
+  CategoryDef,
+  CategoryKind,
+  FamilyGroup,
+  InventoryLot,
+  OcrDraftItem,
+  ReceiptFileRef,
+  ReceiptRecord,
+  Visibility,
+} from './src/types';
+
+dotenv.config();
+
+interface AuthedRequest extends Request {
+  user?: StoredUser;
+}
+
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+function roundQty(val: number): number {
+  return Math.max(0, Math.round(val * 1000) / 1000);
+}
+
+function getDefaultVisibilityForKind(
+  group: FamilyGroup | null,
+  kind: CategoryKind,
+): Visibility {
+  if (!group) return 'personal';
+  if (kind === 'food') return group.defaultSharing.food;
+  if (kind === 'daily') return group.defaultSharing.daily;
+  return group.defaultSharing.ledger;
+}
+
+function authenticate(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const header = req.headers.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    res.status(401).json({ error: '認証が必要です。ログインしてください。' });
+    return;
+  }
+  const userId = verifyAuthToken(match[1]);
+  if (!userId) {
+    res.status(401).json({ error: 'セッションの有効期限が切れました。再ログインしてください。' });
+    return;
+  }
+  const store = loadStore();
+  const user = store.users.find((u) => u.id === userId);
+  if (!user) {
+    res.status(401).json({ error: 'ユーザーが見つかりません。' });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+async function startServer() {
+  const app = express();
+  const PORT = Number(process.env.PORT) || 3000;
+
+  app.use(express.json({ limit: '30mb' }));
+
+  // --- Auth Routes ---
+  app.post('/api/auth/register', (req, res) => {
+    const { name, email, password, groupName, inviteCode } = req.body as {
+      name?: string;
+      email?: string;
+      password?: string;
+      groupName?: string;
+      inviteCode?: string;
+    };
+
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanName = (name || '').trim();
+    if (!cleanName || !cleanEmail || !password || password.length < 6) {
+      res.status(400).json({
+        error: 'お名前・メールアドレス・6文字以上のパスワードを入力してください。',
+      });
+      return;
+    }
+
+    const store = loadStore();
+    if (store.users.some((u) => u.email.toLowerCase() === cleanEmail)) {
+      res.status(409).json({ error: 'このメールアドレスは既に登録されています。' });
+      return;
+    }
+
+    const { hash, salt } = hashPassword(password);
+    const userId = `user-${crypto.randomBytes(6).toString('hex')}`;
+    const avatarColor = pickAvatarColor(cleanEmail);
+
+    let targetGroup: FamilyGroup | undefined;
+    if (inviteCode && inviteCode.trim()) {
+      targetGroup = store.groups.find(
+        (g) => g.inviteCode.toUpperCase() === inviteCode.trim().toUpperCase(),
+      );
+      if (!targetGroup) {
+        res.status(404).json({ error: '指定された招待コードの家族グループが見つかりません。' });
+        return;
+      }
+    } else {
+      const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
+      targetGroup = {
+        id: groupId,
+        name: (groupName || '').trim() || `${cleanName}の家族`,
+        inviteCode: createInviteCode(),
+        createdBy: userId,
+        members: [],
+        defaultSharing: {
+          food: 'shared',
+          daily: 'shared',
+          ledger: 'shared',
+          receipt: 'shared',
+        },
+        defaultAlerts: {
+          foodExpiryDays: 3,
+          dailyMinQty: 1,
+        },
+        createdAt: new Date().toISOString(),
+      };
+      store.groups.push(targetGroup);
+      store.categories.push(...createDefaultCategories(groupId));
+    }
+
+    const newUser: StoredUser = {
+      id: userId,
+      name: cleanName,
+      email: cleanEmail,
+      provider: 'email',
+      groupId: targetGroup.id,
+      avatarColor,
+      passwordHash: hash,
+      passwordSalt: salt,
+    };
+
+    targetGroup.members.push({
+      id: newUser.id,
+      name: newUser.name,
+      email: newUser.email,
+      provider: newUser.provider,
+      avatarColor: newUser.avatarColor,
+    });
+
+    store.users.push(newUser);
+    saveStore(store);
+
+    const token = signAuthToken(newUser.id);
+    res.status(201).json({ token, user: sanitizeUser(newUser) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { email, password } = req.body as { email?: string; password?: string };
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      res.status(400).json({ error: 'メールアドレスとパスワードを入力してください。' });
+      return;
+    }
+    const store = loadStore();
+    const user = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (!user || !user.passwordHash || !user.passwordSalt) {
+      res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません。' });
+      return;
+    }
+    if (!verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+      res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません。' });
+      return;
+    }
+    const token = signAuthToken(user.id);
+    res.json({ token, user: sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/provider', (req, res) => {
+    const { provider, email, name } = req.body as {
+      provider?: 'google' | 'apple';
+      email?: string;
+      name?: string;
+    };
+    if (provider !== 'google' && provider !== 'apple') {
+      res.status(400).json({ error: '未対応の認証プロバイダです。' });
+      return;
+    }
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanName = (name || '').trim();
+    if (!cleanEmail || !cleanName) {
+      res.status(400).json({ error: 'アカウント名とメールアドレスを入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    let user = store.users.find((u) => u.email.toLowerCase() === cleanEmail);
+    if (!user) {
+      const userId = `user-${crypto.randomBytes(6).toString('hex')}`;
+      const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
+      const avatarColor = pickAvatarColor(cleanEmail);
+
+      const newGroup: FamilyGroup = {
+        id: groupId,
+        name: `${cleanName}の家族`,
+        inviteCode: createInviteCode(),
+        createdBy: userId,
+        members: [
+          {
+            id: userId,
+            name: cleanName,
+            email: cleanEmail,
+            provider,
+            avatarColor,
+          },
+        ],
+        defaultSharing: {
+          food: 'shared',
+          daily: 'shared',
+          ledger: 'shared',
+          receipt: 'shared',
+        },
+        defaultAlerts: {
+          foodExpiryDays: 3,
+          dailyMinQty: 1,
+        },
+        createdAt: new Date().toISOString(),
+      };
+
+      user = {
+        id: userId,
+        name: cleanName,
+        email: cleanEmail,
+        provider,
+        groupId,
+        avatarColor,
+      };
+      store.groups.push(newGroup);
+      store.categories.push(...createDefaultCategories(groupId));
+      store.users.push(user);
+      saveStore(store);
+    }
+
+    const token = signAuthToken(user.id);
+    res.json({ token, user: sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/demo', (req, res) => {
+    const { userId } = req.body as { userId?: string };
+    const store = loadStore();
+    const user = store.users.find((u) => u.id === userId && u.isDemo);
+    if (!user) {
+      res.status(404).json({ error: 'デモユーザーが見つかりません。' });
+      return;
+    }
+    const token = signAuthToken(user.id);
+    res.json({ token, user: sanitizeUser(user) });
+  });
+
+  app.get('/api/auth/me', authenticate, (req: AuthedRequest, res) => {
+    res.json({ user: sanitizeUser(req.user!) });
+  });
+
+  // --- Full Synced State ---
+  app.get('/api/state', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const group = user.groupId
+      ? store.groups.find((g) => g.id === user.groupId) || null
+      : null;
+
+    const categories = user.groupId
+      ? store.categories.filter((c) => c.groupId === user.groupId)
+      : [];
+
+    const items = store.items
+      .filter((item) => canAccessRecord(user, item))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const receipts = store.receipts
+      .filter((r) => canAccessRecord(user, r))
+      .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
+
+    const notifications = computeNotifications(items, group);
+
+    res.json({
+      user: sanitizeUser(user),
+      group,
+      categories,
+      items,
+      receipts,
+      notifications,
+      syncedAt: new Date().toISOString(),
+    });
+  });
+
+  // --- Family Group Routes ---
+  app.post('/api/group/create', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { name } = req.body as { name?: string };
+    const cleanName = (name || '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: 'グループ名を入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+
+    // Remove from old group member list if switching
+    if (storedUser.groupId) {
+      const oldGroup = store.groups.find((g) => g.id === storedUser.groupId);
+      if (oldGroup) {
+        oldGroup.members = oldGroup.members.filter((m) => m.id !== storedUser.id);
+      }
+    }
+
+    const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
+    const newGroup: FamilyGroup = {
+      id: groupId,
+      name: cleanName,
+      inviteCode: createInviteCode(),
+      createdBy: storedUser.id,
+      members: [
+        {
+          id: storedUser.id,
+          name: storedUser.name,
+          email: storedUser.email,
+          provider: storedUser.provider,
+          avatarColor: storedUser.avatarColor,
+        },
+      ],
+      defaultSharing: {
+        food: 'shared',
+        daily: 'shared',
+        ledger: 'shared',
+        receipt: 'shared',
+      },
+      defaultAlerts: {
+        foodExpiryDays: 3,
+        dailyMinQty: 1,
+      },
+      createdAt: new Date().toISOString(),
+    };
+
+    storedUser.groupId = groupId;
+    store.groups.push(newGroup);
+    store.categories.push(...createDefaultCategories(groupId));
+    saveStore(store);
+
+    res.json({ group: newGroup });
+  });
+
+  app.post('/api/group/join', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { inviteCode } = req.body as { inviteCode?: string };
+    const code = (inviteCode || '').trim().toUpperCase();
+    if (!code) {
+      res.status(400).json({ error: '招待コードを入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const targetGroup = store.groups.find((g) => g.inviteCode.toUpperCase() === code);
+    if (!targetGroup) {
+      res.status(404).json({ error: '招待コードに一致するグループが見つかりません。' });
+      return;
+    }
+
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+    if (storedUser.groupId === targetGroup.id) {
+      res.json({ group: targetGroup });
+      return;
+    }
+
+    if (storedUser.groupId) {
+      const oldGroup = store.groups.find((g) => g.id === storedUser.groupId);
+      if (oldGroup) {
+        oldGroup.members = oldGroup.members.filter((m) => m.id !== storedUser.id);
+      }
+    }
+
+    storedUser.groupId = targetGroup.id;
+    if (!targetGroup.members.some((m) => m.id === storedUser.id)) {
+      targetGroup.members.push({
+        id: storedUser.id,
+        name: storedUser.name,
+        email: storedUser.email,
+        provider: storedUser.provider,
+        avatarColor: storedUser.avatarColor,
+      });
+    }
+    saveStore(store);
+
+    res.json({ group: targetGroup });
+  });
+
+  app.patch('/api/group/settings', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: '家族グループに所属していません。' });
+      return;
+    }
+    const store = loadStore();
+    const group = store.groups.find((g) => g.id === user.groupId);
+    if (!group) {
+      res.status(404).json({ error: 'グループが見つかりません。' });
+      return;
+    }
+
+    const { name, defaultSharing, defaultAlerts } = req.body as {
+      name?: string;
+      defaultSharing?: Partial<FamilyGroup['defaultSharing']>;
+      defaultAlerts?: Partial<FamilyGroup['defaultAlerts']>;
+    };
+
+    if (typeof name === 'string' && name.trim()) {
+      group.name = name.trim().slice(0, 60);
+    }
+    if (defaultSharing) {
+      for (const key of ['food', 'daily', 'ledger', 'receipt'] as const) {
+        const val = defaultSharing[key];
+        if (val === 'shared' || val === 'personal') {
+          group.defaultSharing[key] = val;
+        }
+      }
+    }
+    if (defaultAlerts) {
+      if (
+        typeof defaultAlerts.foodExpiryDays === 'number' &&
+        defaultAlerts.foodExpiryDays >= 0 &&
+        defaultAlerts.foodExpiryDays <= 60
+      ) {
+        group.defaultAlerts.foodExpiryDays = Math.round(defaultAlerts.foodExpiryDays);
+      }
+      if (
+        typeof defaultAlerts.dailyMinQty === 'number' &&
+        defaultAlerts.dailyMinQty >= 0 &&
+        defaultAlerts.dailyMinQty <= 50
+      ) {
+        group.defaultAlerts.dailyMinQty = roundQty(defaultAlerts.dailyMinQty);
+      }
+    }
+
+    saveStore(store);
+    res.json({ group });
+  });
+
+  // --- Categories Routes ---
+  app.post('/api/categories', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: 'グループが必要です。' });
+      return;
+    }
+    const { name, kind, trackInventory, subcategories } = req.body as {
+      name?: string;
+      kind?: CategoryKind;
+      trackInventory?: boolean;
+      subcategories?: string[];
+    };
+    const cleanName = (name || '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: 'カテゴリ名を入力してください。' });
+      return;
+    }
+    const validKind: CategoryKind =
+      kind === 'food' || kind === 'daily' || kind === 'clothing' || kind === 'other'
+        ? kind
+        : 'other';
+
+    const store = loadStore();
+    const newCat: CategoryDef = {
+      id: `cat-${crypto.randomBytes(6).toString('hex')}`,
+      groupId: user.groupId,
+      name: cleanName.slice(0, 30),
+      kind: validKind,
+      trackInventory: Boolean(trackInventory),
+      subcategories: Array.isArray(subcategories)
+        ? subcategories.map((s) => s.trim()).filter(Boolean)
+        : ['その他'],
+      isDefault: false,
+    };
+    store.categories.push(newCat);
+    saveStore(store);
+    res.status(201).json({ category: newCat });
+  });
+
+  app.patch('/api/categories/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const cat = store.categories.find(
+      (c) => c.id === req.params.id && c.groupId === user.groupId,
+    );
+    if (!cat) {
+      res.status(404).json({ error: 'カテゴリが見つかりません。' });
+      return;
+    }
+    const { name, trackInventory, subcategories } = req.body as {
+      name?: string;
+      trackInventory?: boolean;
+      subcategories?: string[];
+    };
+    if (typeof name === 'string' && name.trim()) {
+      cat.name = name.trim().slice(0, 30);
+    }
+    if (typeof trackInventory === 'boolean') {
+      cat.trackInventory = trackInventory;
+    }
+    if (Array.isArray(subcategories)) {
+      cat.subcategories = subcategories.map((s) => s.trim()).filter(Boolean);
+    }
+    saveStore(store);
+    res.json({ category: cat });
+  });
+
+  app.delete('/api/categories/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const idx = store.categories.findIndex(
+      (c) => c.id === req.params.id && c.groupId === user.groupId,
+    );
+    if (idx === -1) {
+      res.status(404).json({ error: 'カテゴリが見つかりません。' });
+      return;
+    }
+    if (store.categories[idx].isDefault) {
+      res.status(400).json({ error: '標準カテゴリは削除できません。名前やサブカテゴリの編集は可能です。' });
+      return;
+    }
+    store.categories.splice(idx, 1);
+    saveStore(store);
+    res.json({ deleted: true });
+  });
+
+  // --- OCR & Barcode Routes ---
+  app.post('/api/ocr/receipt', authenticate, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { files } = req.body as {
+      files?: { fileName: string; mimeType: string; base64Data: string }[];
+    };
+    if (!Array.isArray(files) || files.length === 0) {
+      res.status(400).json({ error: 'レシート画像またはPDFを1つ以上選択してください。' });
+      return;
+    }
+    if (files.length > 8) {
+      res.status(400).json({ error: '一度に読み取れるのは最大8ファイルまでです。' });
+      return;
+    }
+    for (const f of files) {
+      if (!ALLOWED_MIME_TYPES.has(f.mimeType)) {
+        res.status(400).json({
+          error: `非対応のファイル形式です (${f.mimeType})。JPEG / PNG / WebP / PDF に対応しています。`,
+        });
+        return;
+      }
+    }
+
+    const store = loadStore();
+    const group = user.groupId
+      ? store.groups.find((g) => g.id === user.groupId) || null
+      : null;
+    const categories = user.groupId
+      ? store.categories.filter((c) => c.groupId === user.groupId)
+      : createDefaultCategories('temp');
+
+    // Save uploaded receipt files securely even if OCR later needs manual correction
+    const savedFiles: ReceiptFileRef[] = files.map((f) => {
+      const meta = saveUploadedFile({
+        ownerId: user.id,
+        groupId: user.groupId || user.id,
+        fileName: f.fileName || 'receipt',
+        mimeType: f.mimeType,
+        base64Data: f.base64Data,
+      });
+      return {
+        id: meta.id,
+        fileName: meta.fileName,
+        mimeType: meta.mimeType,
+        size: meta.size,
+      };
+    });
+
+    try {
+      const extracted = await extractReceiptBatchWithGemini(files, categories);
+
+      const draftItems: OcrDraftItem[] = extracted.items.map((raw, idx) => {
+        const matchedCat =
+          categories.find((c) => c.name === raw.categoryName) ||
+          classifyItemHeuristic(raw.name, categories).category;
+        const matchedSub = matchedCat.subcategories.includes(raw.subcategory)
+          ? raw.subcategory
+          : matchedCat.subcategories[0] || '';
+
+        const qty = Number(raw.quantity) > 0 ? Number(raw.quantity) : 1;
+        const total = Math.max(0, Math.round(Number(raw.totalPrice) || 0));
+        const unitPrice =
+          Number(raw.unitPrice) > 0
+            ? Math.round(Number(raw.unitPrice))
+            : qty > 0
+              ? Math.round(total / qty)
+              : total;
+
+        return {
+          tempId: `draft-${Date.now()}-${idx}`,
+          name: (raw.name || '不明な品目').trim(),
+          quantity: qty,
+          unit: (raw.unit || '個').trim(),
+          unitPrice,
+          totalPrice: total,
+          categoryId: matchedCat.id,
+          subcategory: matchedSub,
+          trackInventory: matchedCat.trackInventory,
+          expirationDate: /^\d{4}-\d{2}-\d{2}$/.test(raw.expirationDate || '')
+            ? raw.expirationDate
+            : '',
+          visibility: getDefaultVisibilityForKind(group, matchedCat.kind),
+          confidence: raw.confidence || 'medium',
+        };
+      });
+
+      res.json({
+        storeName: extracted.storeName,
+        purchaseDate: extracted.purchaseDate,
+        totalAmount: extracted.totalAmount,
+        items: draftItems,
+        savedFiles,
+        warnings: extracted.warnings,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'レシートOCR処理に失敗しました。';
+      res.status(502).json({
+        error: message,
+        savedFiles,
+      });
+    }
+  });
+
+  app.post('/api/ocr/expiration', authenticate, async (req: AuthedRequest, res) => {
+    const { file } = req.body as {
+      file?: { fileName: string; mimeType: string; base64Data: string };
+    };
+    if (!file || !file.base64Data || !ALLOWED_MIME_TYPES.has(file.mimeType)) {
+      res.status(400).json({ error: '有効な商品パッケージ画像を選択してください。' });
+      return;
+    }
+
+    try {
+      const result = await extractExpirationFromPackageWithGemini(file);
+      res.json(result);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : '賞味期限の読み取りに失敗しました。';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  app.post('/api/classify', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { itemName } = req.body as { itemName?: string };
+    const store = loadStore();
+    const categories = user.groupId
+      ? store.categories.filter((c) => c.groupId === user.groupId)
+      : createDefaultCategories('temp');
+    const result = classifyItemHeuristic(itemName || '', categories);
+    res.json({
+      categoryId: result.category.id,
+      subcategory: result.subcategory,
+      trackInventory: result.category.trackInventory,
+    });
+  });
+
+  app.get('/api/barcode/:code', authenticate, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const code = (req.params.code || '').replace(/[^0-9]/g, '');
+    if (!/^\d{8,14}$/.test(code)) {
+      res.status(400).json({ error: 'バーコードは8〜14桁の数字で入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const categories = user.groupId
+      ? store.categories.filter((c) => c.groupId === user.groupId)
+      : createDefaultCategories('temp');
+
+    // Also check if user already registered this barcode previously in their group!
+    const existingItem = store.items.find(
+      (i) => i.barcode === code && canAccessRecord(user, i),
+    );
+    if (existingItem) {
+      res.json({
+        found: true,
+        barcode: code,
+        productName: existingItem.itemName,
+        categoryId: existingItem.categoryId,
+        subcategory: existingItem.subcategory,
+        unit: existingItem.unit,
+        quantity: 1,
+        trackInventory: existingItem.trackInventory,
+        source: '家族の過去の登録履歴',
+      });
+      return;
+    }
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const offRes = await fetch(
+        `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json`,
+        {
+          headers: { 'User-Agent': 'KurashikoInventoryMVP/1.0' },
+          signal: controller.signal,
+        },
+      );
+      clearTimeout(timeoutId);
+
+      if (offRes.ok) {
+        const data = (await offRes.json()) as {
+          status?: number;
+          product?: {
+            product_name_ja?: string;
+            product_name?: string;
+            brands?: string;
+            quantity?: string;
+          };
+        };
+        if (data.status === 1 && data.product) {
+          const name =
+            data.product.product_name_ja ||
+            data.product.product_name ||
+            '';
+          if (name) {
+            const fullName = data.product.brands
+              ? `${data.product.brands.split(',')[0]} ${name}`.trim()
+              : name;
+            const classified = classifyItemHeuristic(fullName, categories);
+            res.json({
+              found: true,
+              barcode: code,
+              productName: fullName,
+              brand: data.product.brands,
+              categoryId: classified.category.id,
+              subcategory: classified.subcategory,
+              unit: '個',
+              quantity: 1,
+              trackInventory: classified.category.trackInventory,
+              source: 'Open Food Facts',
+            });
+            return;
+          }
+        }
+      }
+    } catch {
+      // Network timeout or API unavailable -> fall through to not-found manual fallback
+    }
+
+    const defaultCat = categories[0];
+    res.json({
+      found: false,
+      barcode: code,
+      productName: '',
+      categoryId: defaultCat?.id || '',
+      subcategory: defaultCat?.subcategories[0] || '',
+      unit: '個',
+      quantity: 1,
+      trackInventory: true,
+      source: 'not_found',
+    });
+  });
+
+  // --- Items & Receipts Batch Registration ---
+  app.post('/api/items/batch', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: 'グループに所属してから登録してください。' });
+      return;
+    }
+    const {
+      storeName,
+      purchaseDate,
+      totalAmount,
+      receiptVisibility,
+      savedFiles,
+      items,
+    } = req.body as {
+      storeName?: string;
+      purchaseDate?: string;
+      totalAmount?: number;
+      receiptVisibility?: Visibility;
+      savedFiles?: ReceiptFileRef[];
+      items?: {
+        itemName: string;
+        categoryId: string;
+        subcategory: string;
+        quantity: number;
+        unit: string;
+        unitPrice: number;
+        totalPrice: number;
+        purchaseDate?: string;
+        expirationDate?: string;
+        visibility?: Visibility;
+        trackInventory?: boolean;
+        barcode?: string | null;
+        alertThreshold?: number | null;
+      }[];
+    };
+
+    if (!Array.isArray(items) || items.length === 0) {
+      res.status(400).json({ error: '登録する品目を1件以上入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const group = store.groups.find((g) => g.id === user.groupId) || null;
+    const categories = store.categories.filter((c) => c.groupId === user.groupId);
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.slice(0, 10);
+    const baseDate =
+      purchaseDate && /^\d{4}-\d{2}-\d{2}$/.test(purchaseDate) ? purchaseDate : todayStr;
+
+    const receiptId =
+      (savedFiles && savedFiles.length > 0) || (storeName && storeName.trim())
+        ? `rcpt-${crypto.randomBytes(6).toString('hex')}`
+        : null;
+
+    const createdItems: InventoryLot[] = [];
+
+    for (const raw of items) {
+      const itemName = (raw.itemName || '').trim();
+      if (!itemName) continue;
+
+      const cat =
+        categories.find((c) => c.id === raw.categoryId) ||
+        classifyItemHeuristic(itemName, categories).category;
+
+      const qty = roundQty(Number(raw.quantity) > 0 ? Number(raw.quantity) : 1);
+      const total = Math.max(0, Math.round(Number(raw.totalPrice) || 0));
+      const unitPrice =
+        Number(raw.unitPrice) > 0
+          ? Math.round(Number(raw.unitPrice))
+          : qty > 0
+            ? Math.round(total / qty)
+            : total;
+
+      const itemDate =
+        raw.purchaseDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.purchaseDate)
+          ? raw.purchaseDate
+          : baseDate;
+
+      const expDate =
+        raw.expirationDate && /^\d{4}-\d{2}-\d{2}$/.test(raw.expirationDate)
+          ? raw.expirationDate
+          : null;
+
+      const visibility: Visibility =
+        raw.visibility === 'personal' || raw.visibility === 'shared'
+          ? raw.visibility
+          : getDefaultVisibilityForKind(group, cat.kind);
+
+      const newLot: InventoryLot = {
+        id: `item-${crypto.randomBytes(6).toString('hex')}`,
+        groupId: user.groupId,
+        ownerId: user.id,
+        ownerName: user.name,
+        itemName: itemName.slice(0, 80),
+        categoryId: cat.id,
+        categoryName: cat.name,
+        categoryKind: cat.kind,
+        subcategory: raw.subcategory || cat.subcategories[0] || '',
+        initialQuantity: qty,
+        remainingQuantity: qty,
+        unit: (raw.unit || '個').trim().slice(0, 16),
+        unitPrice,
+        totalPrice: total || Math.round(unitPrice * qty),
+        purchaseDate: itemDate,
+        expirationDate: expDate,
+        visibility,
+        alertThreshold:
+          typeof raw.alertThreshold === 'number' ? raw.alertThreshold : null,
+        receiptId,
+        barcode: raw.barcode || null,
+        trackInventory:
+          typeof raw.trackInventory === 'boolean' ? raw.trackInventory : cat.trackInventory,
+        usageHistory: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      createdItems.push(newLot);
+      store.items.push(newLot);
+    }
+
+    if (createdItems.length === 0) {
+      res.status(400).json({ error: '有効な品目名が入力されていません。' });
+      return;
+    }
+
+    let createdReceipt: ReceiptRecord | null = null;
+    if (receiptId) {
+      const computedTotal =
+        Number(totalAmount) > 0
+          ? Math.round(Number(totalAmount))
+          : createdItems.reduce((sum, i) => sum + i.totalPrice, 0);
+
+      const rVis: Visibility =
+        receiptVisibility === 'personal' || receiptVisibility === 'shared'
+          ? receiptVisibility
+          : group?.defaultSharing.receipt || 'shared';
+
+      createdReceipt = {
+        id: receiptId,
+        groupId: user.groupId,
+        ownerId: user.id,
+        ownerName: user.name,
+        storeName: (storeName || '').trim() || '手入力 / スキャン購入',
+        purchaseDate: baseDate,
+        totalAmount: computedTotal,
+        visibility: rVis,
+        files: Array.isArray(savedFiles) ? savedFiles : [],
+        itemIds: createdItems.map((i) => i.id),
+        createdAt: nowIso,
+      };
+      store.receipts.push(createdReceipt);
+    }
+
+    saveStore(store);
+    res.status(201).json({ items: createdItems, receipt: createdReceipt });
+  });
+
+  app.post('/api/items/:id/use', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { amount, note } = req.body as { amount?: number; note?: string };
+    const deltaAmount = Number(amount);
+    if (!Number.isFinite(deltaAmount) || deltaAmount === 0) {
+      res.status(400).json({ error: '使用する数量を正しく指定してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const item = store.items.find((i) => i.id === req.params.id);
+    if (!item || !canAccessRecord(user, item)) {
+      res.status(404).json({ error: '対象の在庫アイテムが見つかりません。' });
+      return;
+    }
+
+    // Positive amount passed -> consume (subtract); negative amount -> restock/undo
+    const nextQty = roundQty(item.remainingQuantity - deltaAmount);
+    const actualDelta = roundQty(nextQty - item.remainingQuantity);
+    item.remainingQuantity = nextQty;
+    item.updatedAt = new Date().toISOString();
+
+    item.usageHistory.unshift({
+      id: `log-${crypto.randomBytes(5).toString('hex')}`,
+      userId: user.id,
+      userName: user.name,
+      delta: actualDelta,
+      remainingAfter: nextQty,
+      unit: item.unit,
+      note: (note || '').trim().slice(0, 100) || (actualDelta < 0 ? '在庫を使用' : '残数を調整'),
+      createdAt: item.updatedAt,
+    });
+
+    saveStore(store);
+    res.json({ item });
+  });
+
+  app.patch('/api/items/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const item = store.items.find((i) => i.id === req.params.id);
+    if (!item || !canAccessRecord(user, item)) {
+      res.status(404).json({ error: 'アイテムが見つかりません。' });
+      return;
+    }
+
+    const {
+      itemName,
+      categoryId,
+      subcategory,
+      remainingQuantity,
+      unit,
+      unitPrice,
+      totalPrice,
+      expirationDate,
+      visibility,
+      alertThreshold,
+      trackInventory,
+    } = req.body as Partial<InventoryLot>;
+
+    if (typeof itemName === 'string' && itemName.trim()) {
+      item.itemName = itemName.trim().slice(0, 80);
+    }
+    if (typeof categoryId === 'string') {
+      const cat = store.categories.find(
+        (c) => c.id === categoryId && c.groupId === item.groupId,
+      );
+      if (cat) {
+        item.categoryId = cat.id;
+        item.categoryName = cat.name;
+        item.categoryKind = cat.kind;
+      }
+    }
+    if (typeof subcategory === 'string') {
+      item.subcategory = subcategory.trim();
+    }
+    if (typeof remainingQuantity === 'number' && remainingQuantity >= 0) {
+      const next = roundQty(remainingQuantity);
+      if (next !== item.remainingQuantity) {
+        const diff = roundQty(next - item.remainingQuantity);
+        item.usageHistory.unshift({
+          id: `log-${crypto.randomBytes(5).toString('hex')}`,
+          userId: user.id,
+          userName: user.name,
+          delta: diff,
+          remainingAfter: next,
+          unit: item.unit,
+          note: '残数を直接編集',
+          createdAt: new Date().toISOString(),
+        });
+        item.remainingQuantity = next;
+      }
+    }
+    if (typeof unit === 'string' && unit.trim()) {
+      item.unit = unit.trim().slice(0, 16);
+    }
+    if (typeof unitPrice === 'number' && unitPrice >= 0) {
+      item.unitPrice = Math.round(unitPrice);
+    }
+    if (typeof totalPrice === 'number' && totalPrice >= 0) {
+      item.totalPrice = Math.round(totalPrice);
+    }
+    if (expirationDate !== undefined) {
+      item.expirationDate =
+        expirationDate && /^\d{4}-\d{2}-\d{2}$/.test(expirationDate)
+          ? expirationDate
+          : null;
+    }
+    if (visibility === 'shared' || visibility === 'personal') {
+      // Only owner can change personal <-> shared
+      if (item.ownerId === user.id || item.visibility === 'shared') {
+        item.visibility = visibility;
+      }
+    }
+    if (alertThreshold === null || (typeof alertThreshold === 'number' && alertThreshold >= 0)) {
+      item.alertThreshold = alertThreshold;
+    }
+    if (typeof trackInventory === 'boolean') {
+      item.trackInventory = trackInventory;
+    }
+    item.updatedAt = new Date().toISOString();
+    saveStore(store);
+    res.json({ item });
+  });
+
+  app.delete('/api/items/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const idx = store.items.findIndex((i) => i.id === req.params.id);
+    if (idx === -1 || !canAccessRecord(user, store.items[idx])) {
+      res.status(404).json({ error: 'アイテムが見つかりません。' });
+      return;
+    }
+    store.items.splice(idx, 1);
+    saveStore(store);
+    res.json({ deleted: true });
+  });
+
+  app.patch('/api/receipts/:id/visibility', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { visibility } = req.body as { visibility?: Visibility };
+    if (visibility !== 'shared' && visibility !== 'personal') {
+      res.status(400).json({ error: '無効な共有設定です。' });
+      return;
+    }
+    const store = loadStore();
+    const receipt = store.receipts.find((r) => r.id === req.params.id);
+    if (!receipt || !canAccessRecord(user, receipt)) {
+      res.status(404).json({ error: 'レシートが見つかりません。' });
+      return;
+    }
+    if (receipt.ownerId !== user.id && receipt.visibility === 'personal') {
+      res.status(403).json({ error: '他人の本人用レシートは変更できません。' });
+      return;
+    }
+    receipt.visibility = visibility;
+    saveStore(store);
+    res.json({ receipt });
+  });
+
+  app.get('/api/uploads/:fileId', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const meta = store.files.find((f) => f.id === req.params.fileId);
+    if (!meta) {
+      res.status(404).json({ error: 'ファイルが見つかりません。' });
+      return;
+    }
+    // Check receipt visibility if linked to a receipt, otherwise owner check
+    const linkedReceipt = store.receipts.find((r) =>
+      r.files.some((rf) => rf.id === meta.id),
+    );
+    if (linkedReceipt) {
+      if (!canAccessRecord(user, linkedReceipt)) {
+        res.status(403).json({ error: 'このファイルへのアクセス権限がありません。' });
+        return;
+      }
+    } else if (meta.ownerId !== user.id && meta.groupId !== user.groupId) {
+      res.status(403).json({ error: 'このファイルへのアクセス権限がありません。' });
+      return;
+    }
+
+    const safePath = resolveSafeUploadPath(meta.storedFileName);
+    if (!safePath) {
+      res.status(404).json({ error: 'ファイルが存在しません。' });
+      return;
+    }
+
+    res.setHeader('Content-Type', meta.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(safePath);
+  });
+
+  // --- Vite / Static Frontend ---
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.resolve(distPath, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kurashiko server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer();
