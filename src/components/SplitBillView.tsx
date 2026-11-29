@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -24,7 +24,10 @@ import {
 } from '../api';
 import type {
   CurrencyCode,
+  DatasetReceiptSample,
   FamilyGroup,
+  OcrLanguage,
+  OcrMode,
   SplitBillRecord,
   SplitParticipant,
   SplitParticipantSummary,
@@ -102,8 +105,18 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrInfo, setOcrInfo] = useState<string | null>(null);
+  const [ocrMode, setOcrMode] = useState<OcrMode>('local');
+  const [ocrLang, setOcrLang] = useState<OcrLanguage>('ja');
   const [billPreviewUrl, setBillPreviewUrl] = useState<string | null>(null);
   const [showBillPreview, setShowBillPreview] = useState(false);
+  const [datasetSamples, setDatasetSamples] = useState<DatasetReceiptSample[]>([]);
+
+  useEffect(() => {
+    api
+      .getOcrSamples()
+      .then((res) => setDatasetSamples(res.samples || []))
+      .catch(() => {});
+  }, []);
 
   // Undo & Drag-and-Drop state
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
@@ -260,7 +273,7 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
       setBillPreviewUrl(null);
     }
     try {
-      const res = await api.ocrRestaurantBill(files);
+      const res = await api.ocrRestaurantBill(files, { ocrMode, ocrLang });
       if (res.storeName) setTitle(res.storeName);
       if (res.date) setDate(res.date);
       if (res.currency) setCurrency(res.currency);
@@ -275,7 +288,15 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
           suggestedSplitType: item.suggestedSplitType,
         })),
       );
-      setOcrInfo(`${res.items.length}件の注文品目を読み取りました。下のボタンまたはドラッグ＆ドロップで割り当ててください。`);
+      const engineLabel =
+        res.engineUsed === 'gemini-fallback'
+          ? 'ローカルOCR + AI補助'
+          : res.engineUsed === 'gemini'
+            ? 'AI解析'
+            : 'ローカルOCR (AI不使用)';
+      setOcrInfo(
+        `${engineLabel}で ${res.items.length}件の注文品目を読み取りました。下のボタンまたはドラッグ＆ドロップで割り当ててください。`,
+      );
     } catch (err) {
       if (isSample) {
         applySampleBillFallback();
@@ -320,6 +341,59 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
       ],
       true,
     );
+  };
+
+  const handleDatasetSampleBill = async (sample: DatasetReceiptSample) => {
+    setOcrLoading(true);
+    setOcrError(null);
+    setOcrInfo(null);
+    setOcrLang(sample.language);
+    try {
+      const file = await api.getOcrSampleFile(sample.id);
+      setShowBillPreview(true);
+      setBillPreviewUrl(file.base64Data);
+      const res = await api.ocrRestaurantBill(
+        [
+          {
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            base64Data: file.base64Data,
+          },
+        ],
+        { ocrMode, ocrLang: sample.language },
+      );
+      if (res.storeName) setTitle(res.storeName);
+      if (res.date) setDate(res.date);
+      if (res.currency) setCurrency(res.currency);
+      if (res.totalAmount > 0) setExpectedTotalInput(String(res.totalAmount));
+      setOcrTray(
+        res.items.map((item, idx) => ({
+          tempId: `ocr-ds-${Date.now()}-${idx}`,
+          name: item.name,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          totalPrice: item.totalPrice,
+          suggestedSplitType: item.suggestedSplitType,
+        })),
+      );
+      const engineLabel =
+        res.engineUsed === 'gemini-fallback'
+          ? 'ローカルOCR + AI補助'
+          : res.engineUsed === 'gemini'
+            ? 'AI解析'
+            : 'ローカルOCR (AI不使用)';
+      setOcrInfo(
+        `データセット「${sample.shortLabel}」を${engineLabel}で解析しました（${res.items.length}品目）。下のボタンまたはドラッグ＆ドロップで割り当ててください。`,
+      );
+    } catch (err) {
+      setOcrError(
+        err instanceof Error
+          ? err.message
+          : 'データセット伝票の読み込みに失敗しました。',
+      );
+    } finally {
+      setOcrLoading(false);
+    }
   };
 
   const assignOcrLineToShared = (line: PendingOcrLine) => {
@@ -631,7 +705,28 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <label className="min-h-[42px] px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer">
+            <select
+              aria-label="OCR解析モード"
+              value={ocrMode}
+              onChange={(e) => setOcrMode(e.target.value as OcrMode)}
+              className="min-h-[42px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-700"
+            >
+              <option value="local">ローカルOCR (AI不使用)</option>
+              <option value="hybrid">ローカル＋AI補助</option>
+            </select>
+            <select
+              aria-label="伝票の言語"
+              value={ocrLang}
+              onChange={(e) => setOcrLang(e.target.value as OcrLanguage)}
+              className="min-h-[42px] px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-700"
+            >
+              <option value="ja">日・英</option>
+              <option value="auto">多言語 (日英中韓)</option>
+              <option value="en">英語・欧州</option>
+              <option value="zh">中国語</option>
+              <option value="ko">韓国語</option>
+            </select>
+            <label className="min-h-[42px] px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
               {ocrLoading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
@@ -649,16 +744,36 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
               type="button"
               disabled={ocrLoading}
               onClick={handleSampleBill}
-              className="min-h-[42px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-4 h-4 text-teal-700" />
               <span>居酒屋サンプルを試す</span>
             </button>
+            {datasetSamples
+              .filter(
+                (s) =>
+                  s.kind === 'restaurant' ||
+                  s.id === 'ds-my-sroie' ||
+                  s.id === 'ds-jp-convenience',
+              )
+              .map((sample) => (
+                <button
+                  key={sample.id}
+                  type="button"
+                  disabled={ocrLoading}
+                  onClick={() => handleDatasetSampleBill(sample)}
+                  title={`${sample.dataset} (${sample.fileName})`}
+                  className="min-h-[42px] px-3 py-2 bg-white border border-slate-200 hover:bg-teal-50 hover:border-teal-300 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-teal-700" />
+                  <span>{sample.shortLabel}</span>
+                </button>
+              ))}
             {billPreviewUrl && (
               <button
                 type="button"
                 onClick={() => setShowBillPreview((v) => !v)}
-                className="min-h-[42px] px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {showBillPreview ? (
                   <EyeOff className="w-4 h-4" />

@@ -11,11 +11,18 @@ import {
   SUPPORTED_CURRENCIES,
 } from './server/fx';
 import {
-  classifyItemHeuristic,
   extractExpirationFromPackageWithGemini,
   extractReceiptBatchWithGemini,
   extractRestaurantBillWithGemini,
+  hasGeminiApiKey,
+  type ExtractedReceiptResult,
 } from './server/gemini';
+import {
+  extractExpirationLocally,
+  extractReceiptBatchLocally,
+  extractRestaurantBillLocally,
+} from './server/localOcr';
+import { classifyItemMultilingual } from './server/receiptParser';
 import {
   canAccessRecord,
   computeNotifications,
@@ -38,9 +45,12 @@ import type {
   CategoryDef,
   CategoryKind,
   CurrencyCode,
+  DatasetReceiptSample,
   FamilyGroup,
   InventoryLot,
   OcrDraftItem,
+  OcrLanguage,
+  OcrMode,
   ReceiptFileRef,
   ReceiptRecord,
   SplitBillRecord,
@@ -626,11 +636,139 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
+  // --- Curated Dataset Sample Receipts (isolated in ml/datasets/, never bundled in dist/) ---
+  const DATASET_SAMPLE_CATALOG: (DatasetReceiptSample & { relPath: string })[] = [
+    {
+      id: 'ds-jp-supermarket',
+      label: '実写: 日本スーパー (円)',
+      shortLabel: '実写: スーパー(円)',
+      dataset: 'IngCrowd/japanese-receipts-detailed',
+      language: 'ja',
+      currency: 'JPY',
+      kind: 'receipt',
+      fileName: 'receipt_supermarket_0014.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/japanese-receipts-detailed/images/receipt_supermarket_0014.jpg',
+    },
+    {
+      id: 'ds-jp-convenience',
+      label: '実写: 日本コンビニ (円)',
+      shortLabel: '実写: コンビニ(円)',
+      dataset: 'IngCrowd/japanese-receipts-detailed',
+      language: 'ja',
+      currency: 'JPY',
+      kind: 'receipt',
+      fileName: 'receipt_convenience_0004.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/japanese-receipts-detailed/images/receipt_convenience_0004.jpg',
+    },
+    {
+      id: 'ds-jp-drugstore',
+      label: '実写: ドラッグストア (円)',
+      shortLabel: '実写: ドラッグ(円)',
+      dataset: 'IngCrowd/japanese-receipts-detailed',
+      language: 'ja',
+      currency: 'JPY',
+      kind: 'receipt',
+      fileName: 'receipt_drugstore_0023.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/japanese-receipts-detailed/images/receipt_drugstore_0023.jpg',
+    },
+    {
+      id: 'ds-jp-restaurant',
+      label: '実写: 日本飲食店 (円)',
+      shortLabel: '実写: 飲食店(円)',
+      dataset: 'IngCrowd/japanese-receipts-detailed',
+      language: 'ja',
+      currency: 'JPY',
+      kind: 'restaurant',
+      fileName: 'receipt_restaurant_0042.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/japanese-receipts-detailed/images/receipt_restaurant_0042.jpg',
+    },
+    {
+      id: 'ds-my-sroie',
+      label: '実写: マレーシア (MYR)',
+      shortLabel: '実写: マレーシア(RM)',
+      dataset: 'urbikn/sroie-datasetv2',
+      language: 'en',
+      currency: 'MYR',
+      kind: 'receipt',
+      fileName: 'X51005230605.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/sroie-datasetv2/SROIE2019/test/img/X51005230605.jpg',
+    },
+    {
+      id: 'ds-en-invoice',
+      label: '実写: 英語領収書 (USD)',
+      shortLabel: '実写: 英語領収書($)',
+      dataset: 'mychen76/invoices-and-receipts_ocr_v1',
+      language: 'en',
+      currency: 'USD',
+      kind: 'receipt',
+      fileName: 'en_0000.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/invoices-receipts-en/images/en_0000.jpg',
+    },
+    {
+      id: 'ds-cord-cafe',
+      label: '実写: カフェ伝票 (CORD-v2)',
+      shortLabel: '実写: カフェ(CORD)',
+      dataset: 'naver-clova-ix/cord-v2',
+      language: 'en',
+      currency: 'JPY',
+      kind: 'restaurant',
+      fileName: 'validation_0001.jpg',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/cord-v2/images/validation_0001.jpg',
+    },
+    {
+      id: 'ds-kr-receipt',
+      label: '実写: 韓国レシート (KRW)',
+      shortLabel: '実写: 韓国語(₩)',
+      dataset: 'HumynLabs/Korean_Receipts_Dataset',
+      language: 'ko',
+      currency: 'KRW',
+      kind: 'receipt',
+      fileName: 'Kgen_Korean_Receipts_1005_1.JPEG',
+      mimeType: 'image/jpeg',
+      relPath: 'ml/datasets/korean-receipts/images/Kgen_Korean_Receipts_1005_1.JPEG',
+    },
+  ];
+
+  app.get('/api/ocr/samples', authenticate, (_req: AuthedRequest, res) => {
+    const available = DATASET_SAMPLE_CATALOG.filter((s) =>
+      fs.existsSync(path.join(process.cwd(), s.relPath)),
+    ).map(({ relPath: _rel, ...pub }) => pub);
+    res.json({ samples: available });
+  });
+
+  app.get('/api/ocr/samples/:id', authenticate, (req: AuthedRequest, res) => {
+    const entry = DATASET_SAMPLE_CATALOG.find((s) => s.id === req.params.id);
+    if (!entry) {
+      res.status(404).json({ error: 'サンプルレシートが見つかりません。' });
+      return;
+    }
+    const fullPath = path.join(process.cwd(), entry.relPath);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'サンプル画像ファイルがディスク上にありません。' });
+      return;
+    }
+    const base64 = fs.readFileSync(fullPath).toString('base64');
+    const { relPath: _rel, ...pub } = entry;
+    res.json({
+      ...pub,
+      base64Data: `data:${entry.mimeType};base64,${base64}`,
+    });
+  });
+
   // --- OCR & Barcode Routes ---
   app.post('/api/ocr/receipt', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
-    const { files } = req.body as {
+    const { files, ocrMode, ocrLang } = req.body as {
       files?: { fileName: string; mimeType: string; base64Data: string }[];
+      ocrMode?: OcrMode;
+      ocrLang?: OcrLanguage;
     };
     if (!Array.isArray(files) || files.length === 0) {
       res.status(400).json({ error: 'レシート画像またはPDFを1つ以上選択してください。' });
@@ -648,6 +786,17 @@ async function startServer() {
         return;
       }
     }
+
+    const mode: OcrMode =
+      ocrMode === 'hybrid' || ocrMode === 'ai' ? ocrMode : 'local';
+    const lang: OcrLanguage =
+      ocrLang === 'auto' ||
+      ocrLang === 'ja' ||
+      ocrLang === 'en' ||
+      ocrLang === 'zh' ||
+      ocrLang === 'ko'
+        ? ocrLang
+        : 'ja';
 
     const store = loadStore();
     const group = user.groupId
@@ -675,12 +824,52 @@ async function startServer() {
     });
 
     try {
-      const extracted = await extractReceiptBatchWithGemini(files, categories);
+      let extracted: ExtractedReceiptResult;
+      let engineUsed:
+        | 'local-tesseract'
+        | 'local-pdf'
+        | 'gemini-fallback'
+        | 'gemini' = 'local-tesseract';
+      let ocrConfidence: number | undefined;
+      let ocrRawText: string | undefined;
+
+      if (mode === 'ai') {
+        extracted = await extractReceiptBatchWithGemini(files, categories);
+        engineUsed = 'gemini';
+      } else {
+        const localRes = await extractReceiptBatchLocally(files, categories, lang);
+        extracted = localRes;
+        engineUsed = localRes.engineUsed;
+        ocrConfidence = localRes.ocrConfidence;
+        ocrRawText = localRes.ocrRawText;
+
+        const needsFallback =
+          mode === 'hybrid' &&
+          hasGeminiApiKey() &&
+          (localRes.items.length === 0 || (localRes.ocrConfidence ?? 0) < 42);
+
+        if (needsFallback) {
+          try {
+            const aiRes = await extractReceiptBatchWithGemini(files, categories);
+            if (aiRes.items.length > 0) {
+              extracted = aiRes;
+              engineUsed = 'gemini-fallback';
+              extracted.warnings = [
+                'ローカルOCRでの判読が難しかったため、AI補助で補完しました。',
+                ...(aiRes.warnings || []),
+              ];
+            }
+          } catch {
+            // Keep local result if AI fallback fails
+          }
+        }
+      }
 
       const draftItems: OcrDraftItem[] = extracted.items.map((raw, idx) => {
         const matchedCat =
           categories.find((c) => c.name === raw.categoryName) ||
-          classifyItemHeuristic(raw.name, categories).category;
+          classifyItemMultilingual(raw.name, categories, extracted.storeName)
+            .category;
         const matchedSub = matchedCat.subcategories.includes(raw.subcategory)
           ? raw.subcategory
           : matchedCat.subcategories[0] || '';
@@ -723,6 +912,9 @@ async function startServer() {
         items: draftItems,
         savedFiles,
         warnings: extracted.warnings,
+        engineUsed,
+        ocrConfidence,
+        ocrRawText,
       });
     } catch (err) {
       const message =
@@ -735,8 +927,10 @@ async function startServer() {
   });
 
   app.post('/api/ocr/restaurant', authenticate, async (req: AuthedRequest, res) => {
-    const { files } = req.body as {
+    const { files, ocrMode, ocrLang } = req.body as {
       files?: { fileName: string; mimeType: string; base64Data: string }[];
+      ocrMode?: OcrMode;
+      ocrLang?: OcrLanguage;
     };
     if (!Array.isArray(files) || files.length === 0) {
       res.status(400).json({ error: '飲食店レシート画像を選択してください。' });
@@ -750,9 +944,40 @@ async function startServer() {
         return;
       }
     }
+    const mode: OcrMode =
+      ocrMode === 'hybrid' || ocrMode === 'ai' ? ocrMode : 'local';
+    const lang: OcrLanguage =
+      ocrLang === 'auto' ||
+      ocrLang === 'ja' ||
+      ocrLang === 'en' ||
+      ocrLang === 'zh' ||
+      ocrLang === 'ko'
+        ? ocrLang
+        : 'ja';
+
     try {
-      const result = await extractRestaurantBillWithGemini(files);
-      res.json(result);
+      if (mode === 'ai') {
+        const aiRes = await extractRestaurantBillWithGemini(files);
+        res.json({ ...aiRes, engineUsed: 'gemini' });
+        return;
+      }
+      const localRes = await extractRestaurantBillLocally(files, lang);
+      if (
+        mode === 'hybrid' &&
+        hasGeminiApiKey() &&
+        (localRes.items.length === 0 || (localRes.ocrConfidence ?? 0) < 42)
+      ) {
+        try {
+          const aiRes = await extractRestaurantBillWithGemini(files);
+          if (aiRes.items.length > 0) {
+            res.json({ ...aiRes, engineUsed: 'gemini-fallback' });
+            return;
+          }
+        } catch {
+          // Keep local result
+        }
+      }
+      res.json(localRes);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : '飲食レシートのOCR読み取りに失敗しました。';
@@ -761,17 +986,50 @@ async function startServer() {
   });
 
   app.post('/api/ocr/expiration', authenticate, async (req: AuthedRequest, res) => {
-    const { file } = req.body as {
+    const { file, ocrMode, ocrLang } = req.body as {
       file?: { fileName: string; mimeType: string; base64Data: string };
+      ocrMode?: OcrMode;
+      ocrLang?: OcrLanguage;
     };
     if (!file || !file.base64Data || !ALLOWED_MIME_TYPES.has(file.mimeType)) {
       res.status(400).json({ error: '有効な商品パッケージ画像を選択してください。' });
       return;
     }
 
+    const mode: OcrMode =
+      ocrMode === 'hybrid' || ocrMode === 'ai' ? ocrMode : 'local';
+    const lang: OcrLanguage =
+      ocrLang === 'auto' ||
+      ocrLang === 'ja' ||
+      ocrLang === 'en' ||
+      ocrLang === 'zh' ||
+      ocrLang === 'ko'
+        ? ocrLang
+        : 'ja';
+
     try {
-      const result = await extractExpirationFromPackageWithGemini(file);
-      res.json(result);
+      if (mode === 'ai') {
+        const aiRes = await extractExpirationFromPackageWithGemini(file);
+        res.json({ ...aiRes, engineUsed: 'gemini' });
+        return;
+      }
+      const localRes = await extractExpirationLocally(file, lang);
+      if (
+        mode === 'hybrid' &&
+        hasGeminiApiKey() &&
+        !localRes.expirationDate
+      ) {
+        try {
+          const aiRes = await extractExpirationFromPackageWithGemini(file);
+          if (aiRes.expirationDate) {
+            res.json({ ...aiRes, engineUsed: 'gemini-fallback' });
+            return;
+          }
+        } catch {
+          // Keep local result
+        }
+      }
+      res.json(localRes);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : '賞味期限の読み取りに失敗しました。';
@@ -786,7 +1044,7 @@ async function startServer() {
     const categories = user.groupId
       ? store.categories.filter((c) => c.groupId === user.groupId)
       : createDefaultCategories('temp');
-    const result = classifyItemHeuristic(itemName || '', categories);
+    const result = classifyItemMultilingual(itemName || '', categories);
     res.json({
       categoryId: result.category.id,
       subcategory: result.subcategory,
@@ -857,7 +1115,7 @@ async function startServer() {
             const fullName = data.product.brands
               ? `${data.product.brands.split(',')[0]} ${name}`.trim()
               : name;
-            const classified = classifyItemHeuristic(fullName, categories);
+            const classified = classifyItemMultilingual(fullName, categories);
             res.json({
               found: true,
               barcode: code,
@@ -967,7 +1225,7 @@ async function startServer() {
 
       const cat =
         categories.find((c) => c.id === raw.categoryId) ||
-        classifyItemHeuristic(itemName, categories).category;
+        classifyItemMultilingual(itemName, categories, storeName).category;
 
       const qty = roundQty(Number(raw.quantity) > 0 ? Number(raw.quantity) : 1);
       const origTotal = roundMoneyForCurrency(

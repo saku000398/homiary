@@ -5,8 +5,11 @@ import type {
   CategoryDef,
   CategoryKind,
   CurrencyCode,
+  DatasetReceiptSample,
   FamilyGroup,
   InventoryLot,
+  OcrLanguage,
+  OcrMode,
   OcrReceiptResponse,
   OcrRestaurantResponse,
   ReceiptFileRef,
@@ -41,6 +44,7 @@ export const CURRENCY_LIST: {
   { code: 'AUD', symbol: 'A$', label: 'AUD (豪ドル)' },
   { code: 'SGD', symbol: 'S$', label: 'SGD (シンガポールドル)' },
   { code: 'CNY', symbol: '¥', label: 'CNY (人民元)' },
+  { code: 'MYR', symbol: 'RM', label: 'MYR (マレーシアリンギット)' },
 ];
 
 async function apiRequest<T>(
@@ -176,31 +180,46 @@ export const api = {
 
   ocrReceiptBatch: (
     files: { fileName: string; mimeType: string; base64Data: string }[],
+    options?: { ocrMode?: OcrMode; ocrLang?: OcrLanguage },
   ) =>
     apiRequest<OcrReceiptResponse>('/api/ocr/receipt', {
       method: 'POST',
-      body: JSON.stringify({ files }),
+      body: JSON.stringify({ files, ...options }),
     }),
 
   ocrRestaurantBill: (
     files: { fileName: string; mimeType: string; base64Data: string }[],
+    options?: { ocrMode?: OcrMode; ocrLang?: OcrLanguage },
   ) =>
     apiRequest<OcrRestaurantResponse>('/api/ocr/restaurant', {
       method: 'POST',
-      body: JSON.stringify({ files }),
+      body: JSON.stringify({ files, ...options }),
     }),
 
-  ocrExpiration: (file: {
-    fileName: string;
-    mimeType: string;
-    base64Data: string;
-  }) =>
-    apiRequest<{ expirationDate: string; rawText: string; confidence: string }>(
-      '/api/ocr/expiration',
-      {
-        method: 'POST',
-        body: JSON.stringify({ file }),
-      },
+  ocrExpiration: (
+    file: {
+      fileName: string;
+      mimeType: string;
+      base64Data: string;
+    },
+    options?: { ocrMode?: OcrMode; ocrLang?: OcrLanguage },
+  ) =>
+    apiRequest<{
+      expirationDate: string;
+      rawText: string;
+      confidence: string;
+      engineUsed?: string;
+    }>('/api/ocr/expiration', {
+      method: 'POST',
+      body: JSON.stringify({ file, ...options }),
+    }),
+
+  getOcrSamples: () =>
+    apiRequest<{ samples: DatasetReceiptSample[] }>('/api/ocr/samples'),
+
+  getOcrSampleFile: (id: string) =>
+    apiRequest<DatasetReceiptSample & { base64Data: string }>(
+      `/api/ocr/samples/${encodeURIComponent(id)}`,
     ),
 
   lookupBarcode: (code: string) =>

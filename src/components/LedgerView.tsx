@@ -1,10 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
   Eye,
+  FileSpreadsheet,
   FileText,
   List,
   Lock,
+  Loader2,
   PieChart,
   Receipt,
   Table2,
@@ -17,6 +23,19 @@ import {
   formatMoney,
   formatQuantity,
 } from '../api';
+import {
+  createAndExportMonthlySpreadsheet,
+  exportToExistingSpreadsheet,
+  extractSpreadsheetId,
+  fetchSpreadsheetMeta,
+  getCurrentGoogleUser,
+  getGoogleSheetsAccessToken,
+  initGoogleSheetsAuth,
+  signInGoogleSheets,
+  signOutGoogleSheets,
+  type ExportResult,
+  type MonthlyExportPayload,
+} from '../googleSheets';
 import { getMessages } from '../i18n';
 import type {
   CurrencyCode,
@@ -26,6 +45,7 @@ import type {
   ReceiptRecord,
   UserProfile,
 } from '../types';
+import { ItemIcon } from './ItemIcon';
 
 interface LedgerViewProps {
   user: UserProfile;
@@ -82,6 +102,39 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
   } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Google Sheets export state
+  const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [googleToken, setGoogleToken] = useState<string | null>(() =>
+    getGoogleSheetsAccessToken(),
+  );
+  const [googleEmail, setGoogleEmail] = useState<string | null>(
+    () => getCurrentGoogleUser()?.email ?? null,
+  );
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [exportTarget, setExportTarget] = useState<'new' | 'existing'>('new');
+  const [existingSheetInput, setExistingSheetInput] = useState('');
+  const [existingSheetTitle, setExistingSheetTitle] = useState<string | null>(null);
+  const [checkingExisting, setCheckingExisting] = useState(false);
+  const [confirmReady, setConfirmReady] = useState(false);
+  const [exportingSheets, setExportingSheets] = useState(false);
+  const [exportResult, setExportResult] = useState<ExportResult | null>(null);
+  const [sheetsError, setSheetsError] = useState<string | null>(null);
+  const [copiedSheetUrl, setCopiedSheetUrl] = useState(false);
+
+  useEffect(() => {
+    const unsub = initGoogleSheetsAuth(
+      (gUser, token) => {
+        setGoogleToken(token);
+        setGoogleEmail(gUser.email);
+      },
+      () => {
+        setGoogleToken(getGoogleSheetsAccessToken());
+        setGoogleEmail(getCurrentGoogleUser()?.email ?? null);
+      },
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -249,6 +302,155 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
     }
   };
 
+  const buildExportPayload = (): MonthlyExportPayload => ({
+    groupName: group?.name || 'マイ家計簿',
+    month: selectedMonth,
+    scopeLabel:
+      scopeFilter === 'all'
+        ? 'すべて'
+        : scopeFilter === 'shared'
+          ? '家族共有のみ'
+          : '本人用のみ',
+    baseCurrency,
+    totalSpend,
+    sharedSpend,
+    personalSpend,
+    categoryBreakdown: categoryBreakdown.map((c) => ({
+      name: c.name,
+      count: c.count,
+      pct: c.pct,
+      total: c.total,
+    })),
+    items: monthItems,
+    receipts: monthReceipts,
+  });
+
+  const handleOpenSheetsModal = () => {
+    setSheetsError(null);
+    setExportResult(null);
+    setConfirmReady(false);
+    setExistingSheetTitle(null);
+    setGoogleToken(getGoogleSheetsAccessToken());
+    setGoogleEmail(getCurrentGoogleUser()?.email ?? null);
+    setSheetsModalOpen(true);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setGoogleSigningIn(true);
+    setSheetsError(null);
+    try {
+      const res = await signInGoogleSheets();
+      setGoogleToken(res.accessToken);
+      setGoogleEmail(res.user.email);
+    } catch (err) {
+      setSheetsError(
+        err instanceof Error ? err.message : 'Google ログインに失敗しました',
+      );
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutGoogleSheets();
+    setGoogleToken(null);
+    setGoogleEmail(null);
+    setConfirmReady(false);
+  };
+
+  const handlePrepareConfirm = async () => {
+    setSheetsError(null);
+    if (!googleToken) {
+      setSheetsError('先に Google アカウントでログインしてください。');
+      return;
+    }
+    if (exportTarget === 'existing') {
+      const id = extractSpreadsheetId(existingSheetInput);
+      if (!id) {
+        setSheetsError('有効な Google スプレッドシートの URL または ID を入力してください。');
+        return;
+      }
+      setCheckingExisting(true);
+      try {
+        const meta = await fetchSpreadsheetMeta(googleToken, id);
+        setExistingSheetTitle(meta.title);
+        setConfirmReady(true);
+      } catch (err) {
+        setGoogleToken(getGoogleSheetsAccessToken());
+        setSheetsError(
+          err instanceof Error ? err.message : 'スプレッドシート情報の取得に失敗しました',
+        );
+      } finally {
+        setCheckingExisting(false);
+      }
+      return;
+    }
+    setConfirmReady(true);
+  };
+
+  const handleExecuteSheetsExport = async () => {
+    if (!googleToken) return;
+    setExportingSheets(true);
+    setSheetsError(null);
+    try {
+      const payload = buildExportPayload();
+      let res: ExportResult;
+      if (exportTarget === 'existing') {
+        const id = extractSpreadsheetId(existingSheetInput);
+        if (!id) throw new Error('スプレッドシート ID が不正です。');
+        res = await exportToExistingSpreadsheet(googleToken, id, payload);
+      } else {
+        res = await createAndExportMonthlySpreadsheet(googleToken, payload);
+      }
+      setExportResult(res);
+      setConfirmReady(false);
+    } catch (err) {
+      setGoogleToken(getGoogleSheetsAccessToken());
+      setSheetsError(
+        err instanceof Error ? err.message : 'スプレッドシートへの出力に失敗しました',
+      );
+    } finally {
+      setExportingSheets(false);
+    }
+  };
+
+  const handleDownloadCsv = () => {
+    const header = [
+      '購入日',
+      '品目名',
+      'カテゴリ',
+      'サブカテゴリ',
+      '数量',
+      '単位',
+      `合計(${baseCurrency})`,
+      '元通貨',
+      '元通貨金額',
+      '共有設定',
+      '登録者',
+    ];
+    const rows = monthItems.map((i) => [
+      i.purchaseDate,
+      `"${i.itemName.replace(/"/g, '""')}"`,
+      `"${i.categoryName.replace(/"/g, '""')}"`,
+      `"${i.subcategory.replace(/"/g, '""')}"`,
+      String(i.initialQuantity),
+      `"${i.unit.replace(/"/g, '""')}"`,
+      String(i.totalPrice),
+      i.currency || baseCurrency,
+      String(i.originalTotalPrice ?? i.totalPrice),
+      i.visibility === 'shared' ? '家族共有' : '本人用',
+      `"${i.ownerName.replace(/"/g, '""')}"`,
+    ]);
+    const csv = '\uFEFF' + [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kurashiko_${selectedMonth}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Donut Chart geometry (circumference of r=72 is ~452.39)
   const radius = 72;
   const circumference = 2 * Math.PI * radius;
@@ -274,27 +476,47 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
-          {(
-            [
-              { id: 'all', label: 'すべて' },
-              { id: 'shared', label: '家族共有' },
-              { id: 'personal', label: '本人用' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setScopeFilter(tab.id)}
-              className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
-                scopeFilter === tab.id
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl">
+            {(
+              [
+                { id: 'all', label: 'すべて' },
+                { id: 'shared', label: '家族共有' },
+                { id: 'personal', label: '本人用' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setScopeFilter(tab.id)}
+                className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                  scopeFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            className="min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 hover:border-teal-700 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-teal-700" />
+            <span>CSV出力</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenSheetsModal}
+            className="min-h-[42px] px-3.5 py-2 bg-white border border-slate-300 hover:border-teal-700 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            <span>スプレッドシート出力</span>
+          </button>
         </div>
       </div>
 
@@ -700,28 +922,37 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   key={item.id}
                   className="py-3 flex items-center justify-between gap-3"
                 >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium text-slate-900 truncate">
-                      {item.itemName}
-                    </div>
-                    <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
-                      <span className="tabular-nums">{item.purchaseDate}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {item.categoryName} / {item.subcategory}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="tabular-nums">
-                        {formatQuantity(item.initialQuantity, item.unit)}
-                      </span>
-                      {!item.trackInventory && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-slate-400">家計簿のみ</span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span>{item.visibility === 'shared' ? '共有' : '本人用'}</span>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ItemIcon
+                      name={item.itemName}
+                      categoryName={item.categoryName}
+                      categoryKind={item.categoryKind}
+                      subcategory={item.subcategory}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-slate-900 truncate">
+                        {item.itemName}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2">
+                        <span className="tabular-nums">{item.purchaseDate}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {item.categoryName} / {item.subcategory}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          {formatQuantity(item.initialQuantity, item.unit)}
+                        </span>
+                        {!item.trackInventory && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-400">家計簿のみ</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>{item.visibility === 'shared' ? '共有' : '本人用'}</span>
+                      </div>
                     </div>
                   </div>
                   <div className="text-right font-mono tabular-nums shrink-0">
@@ -774,6 +1005,286 @@ export const LedgerView: React.FC<LedgerViewProps> = ({
                   className="max-h-[70vh] object-contain rounded-xl"
                 />
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Google Sheets Monthly Export Modal */}
+      {sheetsModalOpen && (
+        <div
+          onClick={() => setSheetsModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 shrink-0">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-emerald-700" />
+                <h3 className="text-base font-semibold text-slate-900">
+                  月間データを Google スプレッドシートへ出力
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSheetsModalOpen(false)}
+                aria-label="閉じる"
+                className="min-h-[40px] min-w-[40px] p-2 text-slate-500 hover:text-slate-900 rounded-xl inline-flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Target Summary */}
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1 text-xs">
+                <div className="font-semibold text-slate-900">
+                  出力対象: {selectedMonth.replace('-', '年')}月（
+                  {scopeFilter === 'all'
+                    ? 'すべて'
+                    : scopeFilter === 'shared'
+                      ? '家族共有のみ'
+                      : '本人用のみ'}
+                  ）
+                </div>
+                <div className="text-slate-600 tabular-nums">
+                  合計 {formatMoney(totalSpend, baseCurrency)} · 購入明細{' '}
+                  {monthItems.length}件 · レシート {monthReceipts.length}件
+                </div>
+                <div className="text-slate-500">
+                  作成されるシート: サマリー / 購入明細 / レシート一覧 の3タブ
+                </div>
+              </div>
+
+              {sheetsError && (
+                <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
+                  {sheetsError}
+                </div>
+              )}
+
+              {/* Export Success View */}
+              {exportResult && (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-emerald-900">
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>
+                      {exportResult.mode === 'created'
+                        ? 'Google スプレッドシートを作成しました'
+                        : 'Google スプレッドシートを更新しました'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-emerald-800">
+                    ファイル名: <strong>{exportResult.title}</strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={exportResult.spreadsheetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>スプレッドシートを開く</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard
+                          ?.writeText(exportResult.spreadsheetUrl)
+                          .catch(() => {});
+                        setCopiedSheetUrl(true);
+                        setTimeout(() => setCopiedSheetUrl(false), 1800);
+                      }}
+                      className="min-h-[40px] px-3 py-2 bg-white border border-emerald-300 text-emerald-900 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedSheetUrl ? 'コピー完了' : 'URLをコピー'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Step 1: Google Sign-In */}
+              {!googleToken ? (
+                <div className="p-4 bg-white border border-slate-200 rounded-xl space-y-3 text-center">
+                  <p className="text-xs text-slate-600">
+                    出力先の Google アカウントでサインインしてください（トークンはブラウザのメモリ内のみに保持され保存されません）。
+                  </p>
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      disabled={googleSigningIn}
+                      onClick={handleGoogleSignIn}
+                      className="inline-flex items-center gap-3 min-h-[44px] px-4 py-2 bg-white hover:bg-slate-50 border border-[#747775] rounded-full text-[#1f1f1f] text-sm font-medium shadow-sm cursor-pointer disabled:opacity-60"
+                    >
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        className="w-5 h-5 shrink-0"
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                      </svg>
+                      <span>
+                        {googleSigningIn ? 'サインイン中...' : 'Sign in with Google'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between text-xs px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl">
+                    <span className="text-slate-700 truncate">
+                      連携中 Google: <strong>{googleEmail || '認証済み'}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignOut}
+                      className="text-slate-500 hover:text-slate-900 shrink-0 ml-2 cursor-pointer"
+                    >
+                      アカウント切替
+                    </button>
+                  </div>
+
+                  {/* Step 2: Target Choice */}
+                  {!confirmReady ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportTarget('new');
+                            setSheetsError(null);
+                          }}
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                            exportTarget === 'new'
+                              ? 'bg-teal-50 border-teal-700 text-teal-900'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          新規スプレッドシート作成
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportTarget('existing');
+                            setSheetsError(null);
+                          }}
+                          className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                            exportTarget === 'existing'
+                              ? 'bg-teal-50 border-teal-700 text-teal-900'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          既存シートに追加・更新
+                        </button>
+                      </div>
+
+                      {exportTarget === 'existing' && (
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-600">
+                            スプレッドシートの URL または ID
+                          </label>
+                          <input
+                            type="text"
+                            value={existingSheetInput}
+                            onChange={(e) => setExistingSheetInput(e.target.value)}
+                            placeholder="https://docs.google.com/spreadsheets/d/..."
+                            className="w-full min-h-[42px] px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-mono"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setSheetsModalOpen(false)}
+                          className="min-h-[42px] px-4 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={checkingExisting}
+                          onClick={handlePrepareConfirm}
+                          className="min-h-[42px] px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {checkingExisting && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          <span>確認画面へ進む</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    /* MANDATORY Explicit User Confirmation Dialog Step */
+                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
+                      <div className="text-sm font-semibold text-amber-950">
+                        {exportTarget === 'new'
+                          ? '新しい Google スプレッドシートを作成して出力しますか？'
+                          : `既存のスプレッドシート「${existingSheetTitle}」を更新しますか？`}
+                      </div>
+                      <p className="text-xs text-amber-900 leading-relaxed">
+                        {exportTarget === 'new'
+                          ? `「Kurashiko 家計簿 ${selectedMonth} (${group?.name || '家族'})」を新規作成し、${monthItems.length}件の購入明細と${monthReceipts.length}件のレシート情報を書き込みます。`
+                          : `対象シート内の「サマリー_${selectedMonth}」「購入明細_${selectedMonth}」「レシート_${selectedMonth}」タブを作成または上書き更新します（既存タブに同名がある場合は内容が置き換わります）。`}
+                      </p>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={exportingSheets}
+                          onClick={() => setConfirmReady(false)}
+                          className="min-h-[40px] px-4 py-1.5 bg-white border border-slate-300 text-slate-700 text-xs font-medium rounded-xl cursor-pointer"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          disabled={exportingSheets}
+                          onClick={handleExecuteSheetsExport}
+                          className="min-h-[40px] px-5 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {exportingSheets && (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          )}
+                          <span>
+                            {exportingSheets ? '出力中...' : '確認して出力する'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                <span>手元用バックアップが必要な場合:</span>
+                <button
+                  type="button"
+                  onClick={handleDownloadCsv}
+                  className="text-teal-700 hover:underline font-medium inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>CSVダウンロード</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

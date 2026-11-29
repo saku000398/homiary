@@ -27,6 +27,7 @@ import {
   formatSimpleQuantity,
   getSimplifiedItemMetrics,
 } from '../utils/itemDisplay';
+import { ItemIcon } from './ItemIcon';
 
 interface InventoryViewProps {
   user: UserProfile;
@@ -422,28 +423,38 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         } space-y-3`}
       >
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              {(!nested || !hideMeta) && (
-                <h3
-                  onClick={() => {
-                    if (hideMeta) {
-                      setDetailTarget({ title: lot.itemName, lotIds: [lot.id] });
-                    }
-                  }}
-                  className={`text-base font-semibold text-slate-900 truncate ${
-                    hideMeta ? 'cursor-pointer hover:text-teal-700' : ''
-                  }`}
-                >
-                  {lot.itemName}
-                </h3>
-              )}
-              {nested && hideMeta && (
-                <span className="text-sm font-medium text-slate-800 tabular-nums">
-                  購入日 {lot.purchaseDate}
-                </span>
-              )}
-            </div>
+          <div className="flex items-start gap-3 min-w-0">
+            {(!nested || !hideMeta) && (
+              <ItemIcon
+                name={lot.itemName}
+                categoryName={lot.categoryName}
+                categoryKind={lot.categoryKind}
+                subcategory={lot.subcategory}
+                size="md"
+              />
+            )}
+            <div className="min-w-0 space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                {(!nested || !hideMeta) && (
+                  <h3
+                    onClick={() => {
+                      if (hideMeta) {
+                        setDetailTarget({ title: lot.itemName, lotIds: [lot.id] });
+                      }
+                    }}
+                    className={`text-base font-semibold text-slate-900 truncate ${
+                      hideMeta ? 'cursor-pointer hover:text-teal-700' : ''
+                    }`}
+                  >
+                    {lot.itemName}
+                  </h3>
+                )}
+                {nested && hideMeta && (
+                  <span className="text-sm font-medium text-slate-800 tabular-nums">
+                    購入日 {lot.purchaseDate}
+                  </span>
+                )}
+              </div>
 
             {/* Category, Owner, Visibility are ONLY rendered inside the Detail Modal (hideMeta === false) */}
             {!hideMeta && (
@@ -524,6 +535,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
 
           <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
@@ -838,9 +850,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     });
                   }
                 }}
-                className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/90 active:bg-slate-100/80 transition-colors cursor-pointer"
+                className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/90 active:bg-slate-100/80 transition-colors cursor-pointer"
               >
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 flex items-center gap-3">
+                  <ItemIcon
+                    name={entry.simpleName}
+                    categoryName={entry.lots[0]?.categoryName}
+                    categoryKind={entry.lots[0]?.categoryKind}
+                    subcategory={entry.lots[0]?.subcategory}
+                    size="md"
+                  />
                   <span className="text-base font-semibold text-slate-900 truncate block">
                     {entry.simpleName}
                   </span>
@@ -885,21 +904,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-2"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDetailTarget({
-                          title: primary.itemName,
-                          lotIds: lots.map((l) => l.id),
-                        })
-                      }
-                      className="text-base font-semibold text-slate-900 hover:text-teal-700 truncate text-left cursor-pointer"
-                    >
-                      {primary.itemName}
-                    </button>
-                    <div className="text-xs text-slate-500 mt-0.5">
-                      {lots.length}ロット（購入日/期限別に管理中）
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ItemIcon
+                      name={primary.itemName}
+                      categoryName={primary.categoryName}
+                      categoryKind={primary.categoryKind}
+                      subcategory={primary.subcategory}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDetailTarget({
+                            title: primary.itemName,
+                            lotIds: lots.map((l) => l.id),
+                          })
+                        }
+                        className="text-base font-semibold text-slate-900 hover:text-teal-700 truncate text-left cursor-pointer"
+                      >
+                        {primary.itemName}
+                      </button>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {lots.length}ロット（購入日/期限別に管理中）
+                      </div>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -930,13 +958,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
           >
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 shrink-0">
-              <div>
-                <h3 className="text-lg font-semibold text-slate-900">
-                  {detailTarget.title}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  登録品目・カテゴリ・登録者・共有設定・使用履歴（{liveDetailLots.length}ロット）
-                </p>
+              <div className="flex items-center gap-3 min-w-0">
+                <ItemIcon
+                  name={detailTarget.title}
+                  categoryName={liveDetailLots[0]?.categoryName}
+                  categoryKind={liveDetailLots[0]?.categoryKind}
+                  subcategory={liveDetailLots[0]?.subcategory}
+                  size="md"
+                />
+                <div className="min-w-0">
+                  <h3 className="text-lg font-semibold text-slate-900 truncate">
+                    {detailTarget.title}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    登録品目・カテゴリ・登録者・共有設定・使用履歴（{liveDetailLots.length}ロット）
+                  </p>
+                </div>
               </div>
               <button
                 type="button"

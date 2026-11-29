@@ -1,0 +1,71 @@
+{
+  "expo": {
+    "name": "Kurashiko OCR",
+    "slug": "kurashiko-ocr",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "kurashiko-ocr",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.kurashiko.receiptocr",
+      "infoPlist": {
+        "NSCameraUsageDescription": "レシート・請求書を撮影して端末内でOCR処理するためにカメラを使用します。",
+        "NSPhotoLibraryUsageDescription": "レシート画像を高解像度のまま読み込むために写真ライブラリを使用します。"
+      }
+    },
+    "android": {
+      "package": "com.kurashiko.receiptocr",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "16.4"
+          },
+          "android": {
+            "minSdkVersion": 24,
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35
+          }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "レシート・請求書を撮影して端末内OCRを実行するためにカメラを使用します。"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "レシート画像を元解像度のまま読み込むために写真ライブラリへのアクセスを使用します。"
+        }
+      ],
+      "expo-document-picker",
+      [
+        "./plugins/withMlkitTextRecognition",
+        {
+          "scripts": [
+            "ocr",
+            "ocr_japanese",
+            "ocr_chinese",
+            "ocr_korean",
+            "ocr_devanagari"
+          ]
+        }
+      ]
+    ],
+    "extra": {
+      "requiresDevelopmentBuild": true,
+      "expoGoSupported": false,
+      "onDeviceOnlyOcr": true
+    }
+  }
+}

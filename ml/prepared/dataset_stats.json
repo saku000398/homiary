@@ -1,0 +1,22 @@
+{
+  "total_annotation_records": 2428,
+  "total_local_image_records": 97,
+  "line_classification_examples": 11547,
+  "train_count": 83,
+  "val_count": 14,
+  "by_source_all": {
+    "IngCrowd/japanese-receipts-detailed": 100,
+    "IngCrowd/japanese-receipts-basic": 1010,
+    "urbikn/sroie-datasetv2": 20,
+    "darentang/sroie": 973,
+    "naver-clova-ix/cord-v2": 200,
+    "mychen76/invoices-and-receipts_ocr_v1": 125
+  },
+  "by_source_local_images": {
+    "IngCrowd/japanese-receipts-detailed": 41,
+    "IngCrowd/japanese-receipts-basic": 14,
+    "urbikn/sroie-datasetv2": 20,
+    "naver-clova-ix/cord-v2": 16,
+    "mychen76/invoices-and-receipts_ocr_v1": 6
+  }
+}

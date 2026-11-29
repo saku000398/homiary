@@ -1,0 +1,6 @@
+# Dataset acquisition & ML training dependencies (isolated from the web app)
+kagglehub[hf-datasets]>=0.3.10
+huggingface_hub>=0.28.0
+datasets>=3.2.0
+pillow>=11.0.0
+pandas>=2.2.0

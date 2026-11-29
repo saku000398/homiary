@@ -11,6 +11,7 @@ export const SUPPORTED_CURRENCIES: CurrencyCode[] = [
   'AUD',
   'SGD',
   'CNY',
+  'MYR',
 ];
 
 // Fallback approximate rates relative to 1 USD
@@ -25,6 +26,7 @@ const FALLBACK_PER_USD: Record<CurrencyCode, number> = {
   AUD: 1.53,
   SGD: 1.34,
   CNY: 7.22,
+  MYR: 4.45,
 };
 
 interface CachedFx {

@@ -2,11 +2,16 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { CategoryDef, CurrencyCode, OcrRestaurantResponse } from '../src/types';
 import { normalizeCurrencyCode } from './fx';
 
+export function hasGeminiApiKey(): boolean {
+  const apiKey = process.env.GEMINI_API_KEY;
+  return Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error(
-      'GEMINI_API_KEY が設定されていません。AI Studio の Settings > Secrets で設定するか、手入力フォームをご利用ください。',
+      'GEMINI_API_KEY が未設定です（ローカルOCRモードではAPIキー不要でご利用いただけます）。',
     );
   }
   return new GoogleGenAI({

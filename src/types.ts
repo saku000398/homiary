@@ -12,7 +12,11 @@ export type CurrencyCode =
   | 'THB'
   | 'AUD'
   | 'SGD'
-  | 'CNY';
+  | 'CNY'
+  | 'MYR';
+
+export type OcrMode = 'local' | 'hybrid' | 'ai';
+export type OcrLanguage = 'auto' | 'ja' | 'en' | 'zh' | 'ko';
 
 export interface UserProfile {
   id: string;
@@ -243,6 +247,9 @@ export interface OcrReceiptResponse {
   items: OcrDraftItem[];
   savedFiles: ReceiptFileRef[];
   warnings?: string[];
+  engineUsed?: 'local-tesseract' | 'local-pdf' | 'gemini-fallback' | 'gemini';
+  ocrConfidence?: number;
+  ocrRawText?: string;
 }
 
 export interface OcrRestaurantResponse {
@@ -258,6 +265,8 @@ export interface OcrRestaurantResponse {
     suggestedSplitType: 'shared' | 'personal';
   }[];
   warnings?: string[];
+  engineUsed?: 'local-tesseract' | 'local-pdf' | 'gemini-fallback' | 'gemini';
+  ocrConfidence?: number;
 }
 
 export interface BarcodeLookupResponse {
@@ -271,4 +280,16 @@ export interface BarcodeLookupResponse {
   quantity: number;
   trackInventory: boolean;
   source: string;
+}
+
+export interface DatasetReceiptSample {
+  id: string;
+  label: string;
+  shortLabel: string;
+  dataset: string;
+  language: OcrLanguage;
+  currency: CurrencyCode;
+  kind: 'receipt' | 'restaurant';
+  fileName: string;
+  mimeType: string;
 }

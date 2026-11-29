@@ -238,13 +238,15 @@ export default function App() {
                   user={appState.user}
                   group={appState.group}
                   categories={appState.categories}
+                  items={appState.items}
+                  receipts={appState.receipts}
                   notifications={appState.notifications}
                   syncedAt={appState.syncedAt}
                   onRefresh={refreshState}
                   onSwitchUser={handleAuthenticated}
                 />
                 {activeTab === 'settings' && (
-                  <div className="md:hidden pt-2">
+                  <div className="md:hidden max-w-2xl mx-auto pt-2">
                     <button
                       type="button"
                       onClick={handleLogout}

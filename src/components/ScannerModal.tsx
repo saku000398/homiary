@@ -25,11 +25,15 @@ import {
 import type {
   CategoryDef,
   CurrencyCode,
+  DatasetReceiptSample,
   FamilyGroup,
   OcrDraftItem,
+  OcrLanguage,
+  OcrMode,
   ReceiptFileRef,
   Visibility,
 } from '../types';
+import { ItemIcon } from './ItemIcon';
 
 interface ScannerModalProps {
   isOpen: boolean;
@@ -75,6 +79,10 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrWarnings, setOcrWarnings] = useState<string[]>([]);
+  const [ocrMode, setOcrMode] = useState<OcrMode>('local');
+  const [ocrLang, setOcrLang] = useState<OcrLanguage>('ja');
+  const [ocrEngineMeta, setOcrEngineMeta] = useState<string | null>(null);
+  const [datasetSamples, setDatasetSamples] = useState<DatasetReceiptSample[]>([]);
   const [storeName, setStoreName] = useState('');
   const [purchaseDate, setPurchaseDate] = useState(() =>
     new Date().toISOString().slice(0, 10),
@@ -137,6 +145,12 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   useEffect(() => {
     if (isOpen && manualItems.length === 0 && categories.length > 0) {
       setManualItems([createEmptyDraft()]);
+    }
+    if (isOpen && datasetSamples.length === 0) {
+      api
+        .getOcrSamples()
+        .then((res) => setDatasetSamples(res.samples || []))
+        .catch(() => {});
     }
     if (!isOpen) {
       stopCamera();
@@ -256,12 +270,30 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     e.target.value = '';
   };
 
-  const handleRunOcr = async (overrideFiles?: PendingUploadFile[]) => {
+  const formatEngineLabel = (
+    engineUsed?: string,
+    confidence?: number,
+  ): string => {
+    const confStr =
+      typeof confidence === 'number' && confidence > 0
+        ? ` · 読取信頼度 ${confidence}%`
+        : '';
+    if (engineUsed === 'local-pdf') return `アプリ内ローカルPDF解析（AI不使用）${confStr}`;
+    if (engineUsed === 'gemini-fallback') return `ローカルOCR + AI補助補完`;
+    if (engineUsed === 'gemini') return `AI解析モード`;
+    return `アプリ内ローカルOCR（AI不使用）${confStr}`;
+  };
+
+  const handleRunOcr = async (
+    overrideFiles?: PendingUploadFile[],
+    langOverride?: OcrLanguage,
+  ) => {
     const targets = overrideFiles || pendingFiles;
     if (targets.length === 0) return;
     setOcrLoading(true);
     setOcrError(null);
     setOcrWarnings([]);
+    setOcrEngineMeta(null);
     try {
       const res = await api.ocrReceiptBatch(
         targets.map((f) => ({
@@ -269,6 +301,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
           mimeType: f.mimeType,
           base64Data: f.dataUrl,
         })),
+        { ocrMode, ocrLang: langOverride || ocrLang },
       );
       setStoreName(res.storeName);
       setPurchaseDate(res.purchaseDate);
@@ -280,6 +313,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       setSavedFiles(res.savedFiles);
       setDraftItems(res.items.length > 0 ? res.items : [createEmptyDraft()]);
       setOcrWarnings(res.warnings || []);
+      setOcrEngineMeta(formatEngineLabel(res.engineUsed, res.ocrConfidence));
     } catch (err) {
       setOcrError(err instanceof Error ? err.message : 'OCR読み取りに失敗しました');
       if (draftItems.length === 0) {
@@ -457,19 +491,25 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       mimeType: 'image/png',
       dataUrl,
     };
+    const targetLang: OcrLanguage = kind === 'travel_usd' ? 'en' : 'ja';
+    if (kind === 'travel_usd') setOcrLang('en');
     setPendingFiles([sampleFile]);
     setActiveFileIdx(0);
     setOcrLoading(true);
     setOcrError(null);
     setOcrWarnings([]);
+    setOcrEngineMeta(null);
     try {
-      const res = await api.ocrReceiptBatch([
-        {
-          fileName: sampleFile.fileName,
-          mimeType: sampleFile.mimeType,
-          base64Data: sampleFile.dataUrl,
-        },
-      ]);
+      const res = await api.ocrReceiptBatch(
+        [
+          {
+            fileName: sampleFile.fileName,
+            mimeType: sampleFile.mimeType,
+            base64Data: sampleFile.dataUrl,
+          },
+        ],
+        { ocrMode, ocrLang: targetLang },
+      );
       setStoreName(res.storeName);
       setPurchaseDate(res.purchaseDate);
       if (res.currency) {
@@ -480,11 +520,59 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       setSavedFiles(res.savedFiles);
       setDraftItems(res.items.length > 0 ? res.items : [createEmptyDraft()]);
       setOcrWarnings(res.warnings || []);
+      setOcrEngineMeta(formatEngineLabel(res.engineUsed, res.ocrConfidence));
     } catch {
       buildSampleDraftFallback(kind);
       setOcrWarnings([
         'サンプルレシートの品目を自動展開しました（内容を確認・修正してまとめて登録できます）。',
       ]);
+    } finally {
+      setOcrLoading(false);
+    }
+  };
+
+  const handleUseDatasetSample = async (sample: DatasetReceiptSample) => {
+    setOcrLoading(true);
+    setOcrError(null);
+    setOcrWarnings([]);
+    setOcrEngineMeta(null);
+    setOcrLang(sample.language);
+    try {
+      const file = await api.getOcrSampleFile(sample.id);
+      const pending: PendingUploadFile = {
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        dataUrl: file.base64Data,
+      };
+      setPendingFiles([pending]);
+      setActiveFileIdx(0);
+      const res = await api.ocrReceiptBatch(
+        [
+          {
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            base64Data: file.base64Data,
+          },
+        ],
+        { ocrMode, ocrLang: sample.language },
+      );
+      setStoreName(res.storeName);
+      setPurchaseDate(res.purchaseDate);
+      if (res.currency) {
+        setTxCurrency(res.currency);
+        setCustomRate('');
+      }
+      setReceiptTotal(res.totalAmount);
+      setSavedFiles(res.savedFiles);
+      setDraftItems(res.items.length > 0 ? res.items : [createEmptyDraft()]);
+      setOcrWarnings(res.warnings || []);
+      setOcrEngineMeta(formatEngineLabel(res.engineUsed, res.ocrConfidence));
+    } catch (err) {
+      setOcrError(
+        err instanceof Error
+          ? err.message
+          : 'データセットサンプルの読み込みに失敗しました。',
+      );
     } finally {
       setOcrLoading(false);
     }
@@ -589,11 +677,14 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     setExpOcrNote(null);
     try {
       const dataUrl = await readFileAsDataUrl(file);
-      const res = await api.ocrExpiration({
-        fileName: file.name,
-        mimeType: file.type || 'image/jpeg',
-        base64Data: dataUrl,
-      });
+      const res = await api.ocrExpiration(
+        {
+          fileName: file.name,
+          mimeType: file.type || 'image/jpeg',
+          base64Data: dataUrl,
+        },
+        { ocrMode, ocrLang },
+      );
       if (res.expirationDate) {
         setBarcodeItem({ ...barcodeItem, expirationDate: res.expirationDate });
         setExpOcrNote(
@@ -725,7 +816,15 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         key={item.tempId}
         className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3"
       >
-        <div className="flex items-start gap-2">
+        <div className="flex items-start gap-2.5">
+          <ItemIcon
+            name={item.name}
+            categoryName={cat?.name}
+            categoryKind={cat?.kind}
+            subcategory={item.subcategory}
+            size="md"
+            className="mt-5"
+          />
           <div className="flex-1">
             <label className="block text-[11px] font-medium text-slate-500 mb-1">
               品目名
@@ -1044,9 +1143,71 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
           {/* TAB 1: RECEIPT / PDF OCR */}
           {activeTab === 'receipt' && (
             <div className="space-y-5">
+              {/* OCR Engine Mode & Multilingual Selector */}
+              <div className="p-3 bg-white border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-medium text-slate-600 whitespace-nowrap">
+                      解析エンジン:
+                    </span>
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setOcrMode('local')}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-md font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          ocrMode === 'local'
+                            ? 'bg-white text-teal-800 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ローカルOCR (AI不使用)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOcrMode('hybrid')}
+                        className={`min-h-[34px] px-2.5 py-1 rounded-md font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                          ocrMode === 'hybrid'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ローカル＋AI補助
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      htmlFor="receipt-ocr-lang"
+                      className="font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      レシート言語:
+                    </label>
+                    <select
+                      id="receipt-ocr-lang"
+                      value={ocrLang}
+                      onChange={(e) => setOcrLang(e.target.value as OcrLanguage)}
+                      className="min-h-[36px] px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs text-slate-800"
+                    >
+                      <option value="ja">日本語・英語 (高速)</option>
+                      <option value="auto">多言語自動 (日・英・中・韓)</option>
+                      <option value="en">英語・マレー語・欧州</option>
+                      <option value="zh">中国語 (簡体/繁体)</option>
+                      <option value="ko">韓国語</option>
+                    </select>
+                  </div>
+                </div>
+
+                {ocrEngineMeta && (
+                  <span className="text-slate-500 whitespace-nowrap">
+                    {ocrEngineMeta}
+                  </span>
+                )}
+              </div>
+
               {/* Upload / Camera Controls */}
               <div className="flex flex-wrap items-center gap-2.5">
-                <label className="min-h-[44px] px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer">
+                <label className="min-h-[44px] px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0">
                   <Upload className="w-4 h-4" />
                   <span>画像・PDFを選択（複数可）</span>
                   <input
@@ -1063,7 +1224,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   onClick={() =>
                     cameraMode === 'receipt' ? stopCamera() : startCamera('receipt')
                   }
-                  className="min-h-[44px] px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium rounded-xl inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Camera className="w-4 h-4" />
                   <span>{cameraMode === 'receipt' ? 'カメラ停止' : 'カメラで撮影'}</span>
@@ -1073,7 +1234,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   type="button"
                   disabled={ocrLoading}
                   onClick={() => handleUseSampleReceipt('supermarket')}
-                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-4 h-4 text-teal-700" />
                   <span>サンプル: スーパー(円)</span>
@@ -1083,7 +1244,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   type="button"
                   disabled={ocrLoading}
                   onClick={() => handleUseSampleReceipt('travel_usd')}
-                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-4 h-4 text-sky-700" />
                   <span>サンプル: 海外土産($)</span>
@@ -1094,7 +1255,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                     type="button"
                     disabled={ocrLoading}
                     onClick={() => handleRunOcr()}
-                    className="min-h-[44px] px-5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                    className="min-h-[44px] px-5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {ocrLoading ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -1109,6 +1270,27 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   </button>
                 )}
               </div>
+
+              {datasetSamples.length > 0 && (
+                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-600 whitespace-nowrap mr-1">
+                    データセット実写サンプル:
+                  </span>
+                  {datasetSamples.map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      disabled={ocrLoading}
+                      onClick={() => handleUseDatasetSample(sample)}
+                      title={`${sample.dataset} (${sample.fileName})`}
+                      className="min-h-[34px] px-2.5 py-1 bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-slate-700 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{sample.shortLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* Camera Live View */}
               {cameraMode === 'receipt' && (
