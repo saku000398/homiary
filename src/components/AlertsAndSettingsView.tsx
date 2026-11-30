@@ -6,16 +6,21 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Edit3,
   FileSpreadsheet,
   Globe,
   Lock,
   Plus,
   RefreshCw,
   Shield,
+  ShoppingCart,
   Tags,
   Trash2,
+  TrendingUp,
+  UserCheck,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { api, CURRENCY_LIST, setAuthToken } from '../api';
 import { getMessages, LANGUAGE_LABELS } from '../i18n';
@@ -25,6 +30,8 @@ import type {
   CategoryKind,
   CurrencyCode,
   FamilyGroup,
+  FriendRequest,
+  FriendSummary,
   InventoryLot,
   NotificationItem,
   ReceiptRecord,
@@ -34,7 +41,7 @@ import type {
 import { DataExportPanel } from './DataExportPanel';
 import { ItemIcon } from './ItemIcon';
 
-type SettingsSubPage =
+export type SettingsSubPage =
   | 'menu'
   | 'general'
   | 'family'
@@ -46,11 +53,16 @@ interface AlertsAndSettingsViewProps {
   mode: 'alerts' | 'settings';
   user: UserProfile;
   group: FamilyGroup | null;
+  groups: FamilyGroup[];
+  friends: FriendSummary[];
+  incomingFriendRequests: FriendRequest[];
+  outgoingFriendRequests: FriendRequest[];
   categories: CategoryDef[];
   items: InventoryLot[];
   receipts: ReceiptRecord[];
   notifications: NotificationItem[];
   syncedAt: string;
+  initialSubPage?: SettingsSubPage;
   onRefresh: () => Promise<void>;
   onSwitchUser: (user: UserProfile) => void;
 }
@@ -59,18 +71,29 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   mode,
   user,
   group,
+  groups,
+  friends,
+  incomingFriendRequests,
+  outgoingFriendRequests,
   categories,
   items,
   receipts,
   notifications,
   syncedAt,
+  initialSubPage,
   onRefresh,
   onSwitchUser,
 }) => {
-  const [subPage, setSubPage] = useState<SettingsSubPage>('menu');
+  const [subPage, setSubPage] = useState<SettingsSubPage>(initialSubPage || 'menu');
   const [copied, setCopied] = useState(false);
+  const [copiedFriendCode, setCopiedFriendCode] = useState(false);
+  const [friendTargetInput, setFriendTargetInput] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
+  const [selectedFriendIds, setSelectedFriendIds] = useState<string[]>([]);
+  const [editingGroupName, setEditingGroupName] = useState(false);
+  const [groupNameDraft, setGroupNameDraft] = useState('');
+  const [alertAddedId, setAlertAddedId] = useState<string | null>(null);
   const [newCatName, setNewCatName] = useState('');
   const [newCatKind, setNewCatKind] = useState<CategoryKind>('other');
   const [newCatTrack, setNewCatTrack] = useState(true);
@@ -89,8 +112,10 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   useEffect(() => {
     if (mode !== 'settings') {
       setSubPage('menu');
+    } else if (initialSubPage) {
+      setSubPage(initialSubPage);
     }
-  }, [mode]);
+  }, [mode, initialSubPage]);
 
   const navigateSubPage = (next: SettingsSubPage) => {
     setStatusMsg(null);
@@ -126,6 +151,121 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     setTimeout(() => setCopied(false), 1800);
   };
 
+  const handleCopyFriendCode = () => {
+    if (!user.friendCode) return;
+    navigator.clipboard?.writeText(user.friendCode).catch(() => {});
+    setCopiedFriendCode(true);
+    setTimeout(() => setCopiedFriendCode(false), 1800);
+  };
+
+  const handleSendFriendRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!friendTargetInput.trim()) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.sendFriendRequest(friendTargetInput.trim());
+      setFriendTargetInput('');
+      await onRefresh();
+      setStatusMsg(
+        res.autoAccepted
+          ? `${res.friend?.name || '相手'}さんとフレンドになりました。`
+          : 'フレンド申請を送信しました。',
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '申請の送信に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRespondFriendRequest = async (
+    requestId: string,
+    action: 'accept' | 'decline',
+  ) => {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.respondFriendRequest(requestId, action);
+      await onRefresh();
+      setStatusMsg(
+        action === 'accept'
+          ? 'フレンド申請を承認しました。グループ作成や招待ができます。'
+          : 'フレンド申請を拒否しました。',
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '操作に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveFriend = async (friendId: string, friendName: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.removeFriend(friendId);
+      setSelectedFriendIds((prev) => prev.filter((id) => id !== friendId));
+      await onRefresh();
+      setStatusMsg(`${friendName}さんをフレンドから解除しました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '解除に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddFriendToActiveGroup = async (friend: FriendSummary) => {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      await api.addFriendToGroup(friend.id);
+      await onRefresh();
+      setStatusMsg(`${friend.name}さんを「${group?.name || 'グループ'}」に招待しました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '招待に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchGroup = async (groupId: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.switchGroup(groupId);
+      await onRefresh();
+      setStatusMsg(`表示グループを「${res.group.name}」に切り替えました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'グループ切替に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!group || !groupNameDraft.trim()) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await api.updateGroupSettings({ name: groupNameDraft.trim() });
+      setEditingGroupName(false);
+      await onRefresh();
+      setStatusMsg(`グループ名を「${res.group.name}」に変更しました。`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'グループ名の変更に失敗しました');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleJoinGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!joinCode.trim()) return;
@@ -133,10 +273,10 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await api.joinGroup(joinCode.trim());
+      const res = await api.joinGroup(joinCode.trim());
       setJoinCode('');
       await onRefresh();
-      setStatusMsg('家族グループに参加しました。');
+      setStatusMsg(`グループ「${res.group.name}」に参加しました。`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'グループ参加に失敗しました');
     } finally {
@@ -151,14 +291,51 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await api.createGroup(newGroupName.trim());
+      const res = await api.createGroup(newGroupName.trim(), selectedFriendIds);
       setNewGroupName('');
+      setSelectedFriendIds([]);
       await onRefresh();
-      setStatusMsg('新しい家族グループを作成しました。');
+      setStatusMsg(
+        `共有グループ「${res.group.name}」（${res.group.members.length}人）を作成しました。`,
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '作成に失敗しました');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleAddAlertToShopping = async (
+    n: NotificationItem,
+    linkedLot: InventoryLot | undefined,
+  ) => {
+    setErrorMsg(null);
+    try {
+      await api.addShoppingItem({
+        itemName: n.itemName,
+        quantity:
+          linkedLot && linkedLot.initialQuantity >= 4 && linkedLot.unit === '個'
+            ? linkedLot.initialQuantity
+            : 1,
+        unit:
+          n.unit === 'g' || n.unit === 'ml'
+            ? 'パック'
+            : n.unit || '個',
+        categoryKind: n.categoryKind || linkedLot?.categoryKind || 'food',
+        note:
+          n.type === 'replenish_prediction'
+            ? `購入予測 · ${n.cadenceLabel || 'よく買う品'}`
+            : n.type === 'expiry'
+              ? '期限通知から補充追加'
+              : '残少アラートから補充追加',
+        visibility: n.visibility === 'shared' && group ? 'shared' : 'personal',
+        sourceItemId: linkedLot?.id || null,
+      });
+      setAlertAddedId(n.id);
+      await onRefresh();
+      setTimeout(() => setAlertAddedId(null), 2000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '買い物リストへの追加に失敗しました');
     }
   };
 
@@ -341,18 +518,51 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                           n.severity === 'urgent' ? 'text-rose-700' : 'text-amber-700'
                         }`}
                       >
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        {n.type === 'replenish_prediction' ? (
+                          <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        )}
                         <span>{n.message}</span>
                       </div>
                       <div className="text-xs text-slate-500">
-                        {n.type === 'expiry' ? '賞味期限アラート' : '日用品残少アラート'}
+                        {n.type === 'expiry'
+                          ? '賞味期限アラート'
+                          : n.type === 'replenish_prediction'
+                            ? `補充予測${n.cadenceLabel ? ` · ${n.cadenceLabel}` : ''}`
+                            : '日用品残少アラート'}
                         <span className="mx-1.5">·</span>
                         {n.visibility === 'shared'
                           ? 'グループ全員に通知対象'
                           : '本人用の通知'}
+                        {n.autoAddedToShopping && (
+                          <>
+                            <span className="mx-1.5">·</span>
+                            <span className="text-teal-700 font-medium">
+                              買い物リストに追加済み
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    disabled={Boolean(n.autoAddedToShopping)}
+                    onClick={() => handleAddAlertToShopping(n, linkedLot)}
+                    className="min-h-[38px] px-3 py-1.5 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-60 disabled:hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {n.autoAddedToShopping || alertAddedId === n.id ? (
+                      <Check className="w-3.5 h-3.5 text-teal-700" />
+                    ) : (
+                      <ShoppingCart className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {n.autoAddedToShopping || alertAddedId === n.id
+                        ? '追加済み'
+                        : '買い物リストへ'}
+                    </span>
+                  </button>
                 </div>
               );
             })}
@@ -371,8 +581,9 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
       subtitle: 'メイン通貨の換算基準とアプリの表示言語を切り替えます。',
     },
     family: {
-      title: '家族グループ・同期',
-      subtitle: 'メンバー管理、招待コード共有、グループ参加・作成を行います。',
+      title: 'フレンド・共有グループ管理',
+      subtitle:
+        'フレンドを追加し、冷蔵庫や日用品を共有するグループ（例: 家族、ルームシェア）を作成・管理します。',
     },
     sharing: {
       title: '共有初期設定・通知タイミング',
@@ -397,20 +608,26 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     iconText: string;
   }[] = [
     {
+      id: 'family',
+      title: 'フレンド・共有グループ管理',
+      summary: `フレンド ${friends.length}人${
+        incomingFriendRequests.length > 0
+          ? `（申請 ${incomingFriendRequests.length}件）`
+          : ''
+      } · ${
+        group ? `選択中: ${group.name} (${group.members.length}人)` : 'グループ未参加'
+      }`,
+      Icon: Users,
+      iconBg: 'bg-sky-50',
+      iconText: 'text-sky-700',
+    },
+    {
       id: 'general',
       title: '通貨・言語設定',
       summary: `メイン通貨: ${group?.baseCurrency || 'JPY'} · 表示言語: ${LANGUAGE_LABELS[group?.language || 'ja']}`,
       Icon: Globe,
       iconBg: 'bg-teal-50',
       iconText: 'text-teal-700',
-    },
-    {
-      id: 'family',
-      title: '家族グループ・同期',
-      summary: `${group ? `${group.name} (${group.members.length}人)` : 'グループ未参加'} · 最終同期 ${new Date(syncedAt).toLocaleTimeString('ja-JP')}`,
-      Icon: Users,
-      iconBg: 'bg-sky-50',
-      iconText: 'text-sky-700',
     },
     {
       id: 'sharing',
@@ -574,97 +791,463 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
         </div>
       )}
 
-      {/* Subpage 2: Family Group & Sync */}
+      {/* Subpage 2: Friends & Friend Share Groups */}
       {subPage === 'family' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">同期ステータス</h3>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                最終同期: {new Date(syncedAt).toLocaleTimeString('ja-JP')}（10秒ごとに自動同期）
-              </p>
+        <div className="space-y-5">
+          {/* 1. My Friend Code & Add Friend */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  あなたのフレンドコード
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  家族や友人にこのコードを共有すると、フレンド追加や共有グループ作成ができます。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopyFriendCode}
+                className="min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-300 hover:border-teal-600 rounded-xl text-sm font-mono font-bold text-slate-900 inline-flex items-center gap-2 cursor-pointer self-start sm:self-auto"
+              >
+                <span>{user.friendCode}</span>
+                {copiedFriendCode ? (
+                  <Check className="w-4 h-4 text-teal-700" />
+                ) : (
+                  <Copy className="w-4 h-4 text-slate-400" />
+                )}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => onRefresh()}
-              className="min-h-[42px] px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>今すぐ同期</span>
-            </button>
-          </div>
 
-          {group && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs text-slate-500">現在のグループ</div>
-                  <div className="text-lg font-bold text-slate-900">{group.name}</div>
-                </div>
+            <form onSubmit={handleSendFriendRequest} className="space-y-2 pt-2 border-t border-slate-100">
+              <label className="block text-xs font-medium text-slate-600">
+                フレンドを追加（フレンドコード または メールアドレス）
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={friendTargetInput}
+                  onChange={(e) => setFriendTargetInput(e.target.value)}
+                  placeholder="例: REN-303 または ren@kurashiko.demo"
+                  className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 border border-slate-300 rounded-xl text-sm"
+                />
                 <button
-                  type="button"
-                  onClick={handleCopyInvite}
-                  className="min-h-[40px] px-3 py-1.5 bg-white border border-slate-300 hover:border-teal-600 rounded-xl text-xs font-mono font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  type="submit"
+                  disabled={busy || !friendTargetInput.trim()}
+                  className="min-h-[44px] px-4 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 >
-                  <span>招待: {group.inviteCode}</span>
-                  {copied ? (
-                    <Check className="w-3.5 h-3.5 text-teal-700" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5 text-slate-400" />
-                  )}
+                  <UserPlus className="w-4 h-4" />
+                  <span>申請を送る</span>
                 </button>
               </div>
+            </form>
 
-              <div className="space-y-2 pt-1">
-                <div className="text-xs font-medium text-slate-600">
-                  メンバー ({group.members.length}人)
+            {/* Incoming Friend Requests */}
+            {incomingFriendRequests.length > 0 && (
+              <div className="pt-3 border-t border-slate-100 space-y-2">
+                <div className="text-xs font-semibold text-amber-800">
+                  届いているフレンド申請 ({incomingFriendRequests.length}件)
                 </div>
-                <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-xl">
-                  {group.members.map((m) => (
+                <div className="divide-y divide-slate-100 border border-amber-200 bg-amber-50/50 rounded-xl overflow-hidden">
+                  {incomingFriendRequests.map((req) => (
                     <div
-                      key={m.id}
-                      className="px-3 py-2.5 flex items-center justify-between gap-2"
+                      key={req.id}
+                      className="px-3.5 py-3 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
-                          className="w-7 h-7 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0"
-                          style={{ backgroundColor: m.avatarColor }}
+                          className="w-8 h-8 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: req.fromUserAvatarColor }}
                         >
-                          {m.name.slice(0, 1)}
+                          {req.fromUserName.slice(0, 1)}
                         </span>
                         <div className="min-w-0">
-                          <div className="text-sm font-medium text-slate-900 truncate">
-                            {m.name}
-                            {m.id === user.id && '（あなた）'}
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {req.fromUserName}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {m.email} · {m.provider}
+                          <div className="text-xs text-slate-500 truncate">
+                            {req.fromUserEmail}
                           </div>
                         </div>
                       </div>
-                      {(m.id === 'user-kenta' || m.id === 'user-misaki') &&
-                        m.id !== user.id && (
-                          <button
-                            type="button"
-                            onClick={() => handleSwitchDemoMember(m.id)}
-                            className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg cursor-pointer shrink-0"
-                          >
-                            この人に切替
-                          </button>
-                        )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRespondFriendRequest(req.id, 'accept')}
+                          className="min-h-[36px] px-3 py-1 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                        >
+                          承認
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleRespondFriendRequest(req.id, 'decline')}
+                          className="min-h-[36px] px-3 py-1 bg-white border border-slate-300 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                        >
+                          拒否
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-            <form onSubmit={handleJoinGroup} className="space-y-2">
+            {/* Outgoing Pending Requests */}
+            {outgoingFriendRequests.length > 0 && (
+              <div className="pt-2 text-xs text-slate-500">
+                承認待ちの申請:{' '}
+                {outgoingFriendRequests.map((r) => r.toUserName).join('、')}
+              </div>
+            )}
+
+            {/* Friends List */}
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                フレンド一覧 ({friends.length}人)
+              </div>
+              {friends.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  まだフレンドがいません。上の欄からフレンドコードで追加できます。
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                  {friends.map((f) => {
+                    const inActiveGroup = group?.members.some((m) => m.id === f.id);
+                    return (
+                      <div
+                        key={f.id}
+                        className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-8 h-8 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: f.avatarColor }}
+                          >
+                            {f.name.slice(0, 1)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 truncate">
+                              {f.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              <span className="font-mono">{f.friendCode}</span> · {f.email}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {group && !inActiveGroup && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleAddFriendToActiveGroup(f)}
+                              className="min-h-[34px] px-2.5 py-1 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-medium rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                              <span>「{group.name}」に招待</span>
+                            </button>
+                          )}
+                          {f.isDemo && (
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchDemoMember(f.id)}
+                              className="min-h-[34px] px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                            >
+                              この人に切替
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRemoveFriend(f.id, f.name)}
+                            aria-label={`${f.name}をフレンド解除`}
+                            className="min-h-[34px] min-w-[34px] p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Active Share Group & Group Switcher */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  参加中の共有グループ ({groups.length}件)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  最終同期: {new Date(syncedAt).toLocaleTimeString('ja-JP')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRefresh()}
+                className="min-h-[40px] px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>今すぐ同期</span>
+              </button>
+            </div>
+
+            {groups.length > 1 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {groups.map((g) => {
+                  const isCurrent = g.id === group?.id;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => !isCurrent && handleSwitchGroup(g.id)}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'bg-teal-50 border-teal-600'
+                          : 'bg-slate-50 hover:bg-slate-100 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {g.name}
+                        </span>
+                        {isCurrent && (
+                          <span className="text-[11px] font-semibold text-teal-700">
+                            選択中
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-0.5">
+                        {g.members.length}人 · {g.baseCurrency}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {group ? (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500">現在の共有グループ</div>
+                    {editingGroupName ? (
+                      <form onSubmit={handleRenameGroup} className="mt-1 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          required
+                          value={groupNameDraft}
+                          onChange={(e) => setGroupNameDraft(e.target.value)}
+                          placeholder="例: 家族"
+                          className="min-h-[38px] px-3 py-1 bg-white border border-slate-300 rounded-lg text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="min-h-[38px] px-3 py-1 bg-teal-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingGroupName(false)}
+                          className="min-h-[38px] px-2.5 py-1 text-xs text-slate-600 cursor-pointer"
+                        >
+                          取消
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <div className="text-lg font-bold text-slate-900">{group.name}</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroupNameDraft(group.name);
+                            setEditingGroupName(true);
+                          }}
+                          aria-label="グループ名を変更"
+                          className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyInvite}
+                    className="min-h-[40px] px-3 py-1.5 bg-white border border-slate-300 hover:border-teal-600 rounded-xl text-xs font-mono font-semibold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>招待: {group.inviteCode}</span>
+                    {copied ? (
+                      <Check className="w-3.5 h-3.5 text-teal-700" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="text-xs font-medium text-slate-600">
+                    メンバー ({group.members.length}人)
+                  </div>
+                  <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-xl">
+                    {group.members.map((m) => (
+                      <div
+                        key={m.id}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: m.avatarColor }}
+                          >
+                            {m.name.slice(0, 1)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 truncate">
+                              {m.name}
+                              {m.id === user.id && '（あなた）'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {m.email} · {m.provider}
+                            </div>
+                          </div>
+                        </div>
+                        {(m.id === 'user-kenta' ||
+                          m.id === 'user-misaki' ||
+                          m.id === 'user-ren') &&
+                          m.id !== user.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchDemoMember(m.id)}
+                              className="min-h-[34px] px-2.5 py-1 text-xs font-medium text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg cursor-pointer shrink-0"
+                            >
+                              この人に切替
+                            </button>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
+                まだグループに所属していません。下のフォームからフレンドを選んでグループを作成するか、招待コードで参加してください。
+              </div>
+            )}
+          </div>
+
+          {/* 3. Create New Group from Friends / Join via Invite Code */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
+            <form onSubmit={handleCreateGroup} className="space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  フレンドから新しい共有グループを作成
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  「家族」「ルームシェア」「実家」など用途に合わせて自由にグループ名を付けられます。
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {['家族', 'ルームシェア', 'ふたり暮らし', '実家'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setNewGroupName(preset)}
+                    className="min-h-[32px] px-2.5 py-1 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="text"
+                required
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                placeholder="グループ名を入力（例: 家族）"
+                className="w-full min-h-[44px] px-3.5 py-2 border border-slate-300 rounded-xl text-sm"
+              />
+
+              {friends.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-xs font-medium text-slate-600">
+                    一緒に参加させるフレンドを選択（あとからも追加できます）
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {friends.map((f) => {
+                      const checked = selectedFriendIds.includes(f.id);
+                      return (
+                        <label
+                          key={f.id}
+                          className={`flex items-center gap-2.5 p-2.5 border rounded-xl cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-teal-50 border-teal-600'
+                              : 'bg-white border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setSelectedFriendIds((prev) => [...prev, f.id]);
+                              } else {
+                                setSelectedFriendIds((prev) =>
+                                  prev.filter((id) => id !== f.id),
+                                );
+                              }
+                            }}
+                            className="w-4 h-4 accent-teal-700"
+                          />
+                          <span
+                            className="w-6 h-6 rounded-full text-white text-[11px] font-semibold flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: f.avatarColor }}
+                          >
+                            {f.name.slice(0, 1)}
+                          </span>
+                          <span className="text-sm font-medium text-slate-900 truncate">
+                            {f.name}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy || !newGroupName.trim()}
+                className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+                <span>
+                  この内容でグループを作成
+                  {selectedFriendIds.length > 0
+                    ? ` (${selectedFriendIds.length + 1}人)`
+                    : ''}
+                </span>
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleJoinGroup}
+              className="pt-4 border-t border-slate-100 space-y-2"
+            >
               <label className="block text-xs font-medium text-slate-600">
-                招待コードでグループに参加
+                または招待コードで既存グループに参加
               </label>
-              <div className="flex gap-1.5">
+              <div className="flex gap-2">
                 <input
                   type="text"
                   value={joinCode}
@@ -674,33 +1257,10 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                 />
                 <button
                   type="submit"
-                  disabled={busy}
-                  className="min-h-[42px] px-3.5 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-xl cursor-pointer shrink-0"
+                  disabled={busy || !joinCode.trim()}
+                  className="min-h-[42px] px-4 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-xl cursor-pointer shrink-0"
                 >
                   参加
-                </button>
-              </div>
-            </form>
-
-            <form onSubmit={handleCreateGroup} className="space-y-2">
-              <label className="block text-xs font-medium text-slate-600">
-                新規グループを作成
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="例: 佐藤家"
-                  className="flex-1 min-w-0 min-h-[42px] px-3 py-1.5 border border-slate-300 rounded-xl text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="min-h-[42px] px-3.5 py-1.5 bg-teal-700 text-white text-xs font-medium rounded-xl inline-flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>作成</span>
                 </button>
               </div>
             </form>
@@ -768,41 +1328,87 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                 })}
               </div>
 
-              <div className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                    食材の賞味期限通知（何日前）
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="30"
-                    value={group.defaultAlerts.foodExpiryDays}
-                    onChange={(e) =>
+              <div className="pt-4 border-t border-slate-100 space-y-4">
+                <div className="flex items-center justify-between gap-3 py-1">
+                  <div>
+                    <div className="text-sm font-medium text-slate-800">
+                      在庫が少なくなったら買い物リストへ自動追加
+                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      使用して残数が基準以下または在庫切れになった品目を自動的に買い物リストへ入れます
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
                       handleUpdateDefaultAlerts({
-                        foodExpiryDays: Number(e.target.value),
+                        autoAddLowStock: group.defaultAlerts.autoAddLowStock === false,
                       })
                     }
-                    className="w-full min-h-[44px] px-3 py-1.5 border border-slate-300 rounded-xl text-sm tabular-nums"
-                  />
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                      group.defaultAlerts.autoAddLowStock !== false
+                        ? 'bg-teal-700 text-white'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {group.defaultAlerts.autoAddLowStock !== false ? 'ON' : 'OFF'}
+                  </button>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                    日用品の残数通知（何個以下）
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    max="20"
-                    value={group.defaultAlerts.dailyMinQty}
-                    onChange={(e) =>
-                      handleUpdateDefaultAlerts({
-                        dailyMinQty: Number(e.target.value),
-                      })
-                    }
-                    className="w-full min-h-[44px] px-3 py-1.5 border border-slate-300 rounded-xl text-sm tabular-nums"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      食材の賞味期限通知（何日前）
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="30"
+                      value={group.defaultAlerts.foodExpiryDays}
+                      onChange={(e) =>
+                        handleUpdateDefaultAlerts({
+                          foodExpiryDays: Number(e.target.value),
+                        })
+                      }
+                      className="w-full min-h-[44px] px-3 py-1.5 border border-slate-300 rounded-xl text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      日用品の残数通知・自動追加（以下）
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      max="20"
+                      value={group.defaultAlerts.dailyMinQty}
+                      onChange={(e) =>
+                        handleUpdateDefaultAlerts({
+                          dailyMinQty: Number(e.target.value),
+                        })
+                      }
+                      className="w-full min-h-[44px] px-3 py-1.5 border border-slate-300 rounded-xl text-sm tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                      食材の自動追加・残少目安（以下）
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.25"
+                      max="10"
+                      value={group.defaultAlerts.lowStockFoodQty ?? 0.5}
+                      onChange={(e) =>
+                        handleUpdateDefaultAlerts({
+                          lowStockFoodQty: Number(e.target.value),
+                        })
+                      }
+                      className="w-full min-h-[44px] px-3 py-1.5 border border-slate-300 rounded-xl text-sm tabular-nums"
+                    />
+                  </div>
                 </div>
               </div>
             </>

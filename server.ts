@@ -2,8 +2,10 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
 import {
   getRatesToBase,
   normalizeCurrencyCode,
@@ -23,13 +25,23 @@ import {
   extractRestaurantBillLocally,
 } from './server/localOcr';
 import { classifyItemMultilingual } from './server/receiptParser';
+import { searchRecipesForInventory } from './server/recipeSearch';
+import {
+  analyzeShoppingPredictions,
+  applyPermittedPredictiveAutoAdds,
+  evaluateAutoAddLowStockItem,
+  recordPurchaseHistoryEvent,
+} from './server/shoppingLearning';
 import {
   canAccessRecord,
+  canAccessShoppingItem,
   computeNotifications,
   createDefaultCategories,
+  createFriendCode,
   createInviteCode,
   hashPassword,
   loadStore,
+  makeFriendSummary,
   pickAvatarColor,
   resolveSafeUploadPath,
   sanitizeUser,
@@ -38,21 +50,28 @@ import {
   signAuthToken,
   verifyAuthToken,
   verifyPassword,
+  type StoreData,
   type StoredUser,
 } from './server/store';
+import { normalizeItemKey } from './src/utils/itemNormalization';
 import type {
   AppLanguage,
   CategoryDef,
   CategoryKind,
+  ChatMessageKind,
   CurrencyCode,
   DatasetReceiptSample,
   FamilyGroup,
+  FriendRequest,
+  GroupChatMessage,
   InventoryLot,
   OcrDraftItem,
   OcrLanguage,
   OcrMode,
   ReceiptFileRef,
   ReceiptRecord,
+  RecipeCuisineCode,
+  ShoppingListItem,
   SplitBillRecord,
   Visibility,
 } from './src/types';
@@ -108,7 +127,133 @@ function authenticate(req: AuthedRequest, res: Response, next: NextFunction): vo
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
   const PORT = Number(process.env.PORT) || 3000;
+
+  interface WsClient {
+    ws: WebSocket;
+    userId: string;
+  }
+  const wsClients = new Set<WsClient>();
+
+  wss.on('connection', (ws, req) => {
+    let authedUserId: string | null = null;
+    try {
+      const reqUrl = new URL(req.url || '/', 'http://localhost');
+      const token = reqUrl.searchParams.get('token');
+      if (token) {
+        const uid = verifyAuthToken(token);
+        if (uid) {
+          const store = loadStore();
+          if (store.users.some((u) => u.id === uid)) {
+            authedUserId = uid;
+          }
+        }
+      }
+    } catch {
+      authedUserId = null;
+    }
+
+    if (!authedUserId) {
+      ws.close(4001, 'Unauthorized');
+      return;
+    }
+
+    const client: WsClient = { ws, userId: authedUserId };
+    wsClients.add(client);
+
+    ws.send(
+      JSON.stringify({
+        type: 'ws:connected',
+        userId: authedUserId,
+        ts: new Date().toISOString(),
+      }),
+    );
+
+    ws.on('message', (raw) => {
+      try {
+        const parsed = JSON.parse(String(raw)) as { type?: string };
+        if (parsed.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+      } catch {
+        // Ignore malformed client frames
+      }
+    });
+
+    ws.on('close', () => {
+      wsClients.delete(client);
+    });
+  });
+
+  function broadcastToUser(userId: string, payload: Record<string, unknown>): void {
+    const serialized = JSON.stringify(payload);
+    for (const c of wsClients) {
+      if (c.userId === userId && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(serialized);
+      }
+    }
+  }
+
+  function broadcastToGroup(groupId: string, payload: Record<string, unknown>): void {
+    const store = loadStore();
+    const activeMemberIds = new Set(
+      store.users.filter((u) => u.groupId === groupId).map((u) => u.id),
+    );
+    const serialized = JSON.stringify(payload);
+    for (const c of wsClients) {
+      if (activeMemberIds.has(c.userId) && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(serialized);
+      }
+    }
+  }
+
+  function broadcastToGroupMembers(
+    group: FamilyGroup,
+    payload: Record<string, unknown>,
+  ): void {
+    const memberIds = new Set(group.members.map((m) => m.id));
+    const serialized = JSON.stringify(payload);
+    for (const c of wsClients) {
+      if (memberIds.has(c.userId) && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(serialized);
+      }
+    }
+  }
+
+  function appendChatMessage(
+    store: StoreData,
+    params: {
+      groupId: string;
+      sender: Pick<StoredUser, 'id' | 'name' | 'avatarColor'>;
+      kind: ChatMessageKind;
+      text: string;
+      metadata?: GroupChatMessage['metadata'];
+    },
+  ): GroupChatMessage {
+    const msg: GroupChatMessage = {
+      id: `chat-${crypto.randomBytes(6).toString('hex')}`,
+      groupId: params.groupId,
+      senderId: params.sender.id,
+      senderName: params.sender.name,
+      senderAvatarColor: params.sender.avatarColor,
+      kind: params.kind,
+      text: params.text.trim().slice(0, 1000),
+      metadata: params.metadata,
+      createdAt: new Date().toISOString(),
+    };
+    store.chatMessages.push(msg);
+    // Keep at most 400 recent messages per group to prevent unbounded growth
+    const groupMsgs = store.chatMessages.filter((m) => m.groupId === params.groupId);
+    if (groupMsgs.length > 400) {
+      const dropIds = new Set(
+        groupMsgs.slice(0, groupMsgs.length - 400).map((m) => m.id),
+      );
+      store.chatMessages = store.chatMessages.filter((m) => !dropIds.has(m.id));
+    }
+    return msg;
+  }
 
   app.use(express.json({ limit: '30mb' }));
 
@@ -147,14 +292,14 @@ async function startServer() {
         (g) => g.inviteCode.toUpperCase() === inviteCode.trim().toUpperCase(),
       );
       if (!targetGroup) {
-        res.status(404).json({ error: '指定された招待コードの家族グループが見つかりません。' });
+        res.status(404).json({ error: '指定された招待コードの共有グループが見つかりません。' });
         return;
       }
-    } else {
+    } else if (groupName && groupName.trim()) {
       const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
       targetGroup = {
         id: groupId,
-        name: (groupName || '').trim() || `${cleanName}の家族`,
+        name: groupName.trim().slice(0, 60),
         inviteCode: createInviteCode(),
         createdBy: userId,
         members: [],
@@ -169,6 +314,34 @@ async function startServer() {
         defaultAlerts: {
           foodExpiryDays: 3,
           dailyMinQty: 1,
+          autoAddLowStock: true,
+          lowStockFoodQty: 0.5,
+        },
+        createdAt: new Date().toISOString(),
+      };
+      store.groups.push(targetGroup);
+      store.categories.push(...createDefaultCategories(groupId));
+    } else {
+      const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
+      targetGroup = {
+        id: groupId,
+        name: `${cleanName}の共有グループ`,
+        inviteCode: createInviteCode(),
+        createdBy: userId,
+        members: [],
+        baseCurrency: 'JPY',
+        language: 'ja',
+        defaultSharing: {
+          food: 'shared',
+          daily: 'shared',
+          ledger: 'shared',
+          receipt: 'shared',
+        },
+        defaultAlerts: {
+          foodExpiryDays: 3,
+          dailyMinQty: 1,
+          autoAddLowStock: true,
+          lowStockFoodQty: 0.5,
         },
         createdAt: new Date().toISOString(),
       };
@@ -183,6 +356,8 @@ async function startServer() {
       provider: 'email',
       groupId: targetGroup.id,
       avatarColor,
+      friendCode: createFriendCode(),
+      friendIds: [],
       passwordHash: hash,
       passwordSalt: salt,
     };
@@ -249,7 +424,7 @@ async function startServer() {
 
       const newGroup: FamilyGroup = {
         id: groupId,
-        name: `${cleanName}の家族`,
+        name: `${cleanName}の共有グループ`,
         inviteCode: createInviteCode(),
         createdBy: userId,
         members: [
@@ -272,6 +447,8 @@ async function startServer() {
         defaultAlerts: {
           foodExpiryDays: 3,
           dailyMinQty: 1,
+          autoAddLowStock: true,
+          lowStockFoodQty: 0.5,
         },
         createdAt: new Date().toISOString(),
       };
@@ -283,6 +460,8 @@ async function startServer() {
         provider,
         groupId,
         avatarColor,
+        friendCode: createFriendCode(),
+        friendIds: [],
       };
       store.groups.push(newGroup);
       store.categories.push(...createDefaultCategories(groupId));
@@ -314,15 +493,18 @@ async function startServer() {
   app.get('/api/state', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const store = loadStore();
+    const groups = store.groups.filter((g) =>
+      g.members.some((m) => m.id === user.id),
+    );
     const group = user.groupId
-      ? store.groups.find((g) => g.id === user.groupId) || null
+      ? groups.find((g) => g.id === user.groupId) || null
       : null;
 
     const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
     const fxRates = await getRatesToBase(baseCurrency);
 
-    const categories = user.groupId
-      ? store.categories.filter((c) => c.groupId === user.groupId)
+    const categories = group
+      ? store.categories.filter((c) => c.groupId === group.id)
       : [];
 
     const items = store.items
@@ -333,20 +515,69 @@ async function startServer() {
       .filter((r) => canAccessRecord(user, r))
       .sort((a, b) => b.purchaseDate.localeCompare(a.purchaseDate));
 
-    const splitBills = store.splitBills
-      .filter((sb) => sb.groupId === user.groupId)
-      .sort((a, b) => b.date.localeCompare(a.date));
+    const splitBills = group
+      ? store.splitBills
+          .filter((sb) => sb.groupId === group.id)
+          .sort((a, b) => b.date.localeCompare(a.date))
+      : [];
 
-    const notifications = computeNotifications(items, group);
+    const shoppingList = store.shoppingList
+      .filter((s) => canAccessShoppingItem(user, s))
+      .sort(
+        (a, b) =>
+          Number(a.checked) - Number(b.checked) ||
+          b.updatedAt.localeCompare(a.updatedAt),
+      );
+
+    const { shoppingSuggestions, learnedPatterns, predictionNotifications } =
+      analyzeShoppingPredictions({
+        store,
+        user,
+        group,
+      });
+
+    const notifications = computeNotifications(
+      items,
+      group,
+      predictionNotifications,
+      shoppingList,
+    );
+
+    const friends = (user.friendIds || [])
+      .map((fid) => store.users.find((u) => u.id === fid))
+      .filter((u): u is StoredUser => Boolean(u))
+      .map(makeFriendSummary);
+
+    const incomingFriendRequests = store.friendRequests
+      .filter((r) => r.toUserId === user.id && r.status === 'pending')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const outgoingFriendRequests = store.friendRequests
+      .filter((r) => r.fromUserId === user.id && r.status === 'pending')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const chatMessages = group
+      ? store.chatMessages
+          .filter((m) => m.groupId === group.id)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      : [];
 
     res.json({
       user: sanitizeUser(user),
       group,
+      groups,
+      friends,
+      incomingFriendRequests,
+      outgoingFriendRequests,
       categories,
       items,
       receipts,
       splitBills,
       notifications,
+      chatMessages,
+      shoppingList,
+      shoppingSuggestions,
+      learnedPatterns,
       fxRates,
       syncedAt: new Date().toISOString(),
     });
@@ -358,10 +589,142 @@ async function startServer() {
     res.json({ base, rates });
   });
 
-  // --- Family Group Routes ---
+  // --- Friend System Routes ---
+  app.post('/api/friends/request', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { target } = req.body as { target?: string };
+    const clean = (target || '').trim();
+    if (!clean) {
+      res.status(400).json({ error: 'フレンドコードまたはメールアドレスを入力してください。' });
+      return;
+    }
+
+    const store = loadStore();
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+    const targetUser = store.users.find(
+      (u) =>
+        u.friendCode.toUpperCase() === clean.toUpperCase() ||
+        u.email.toLowerCase() === clean.toLowerCase(),
+    );
+    if (!targetUser) {
+      res.status(404).json({ error: '該当するユーザーが見つかりません。コードやメールアドレスをご確認ください。' });
+      return;
+    }
+    if (targetUser.id === storedUser.id) {
+      res.status(400).json({ error: '自分自身にフレンド申請は送れません。' });
+      return;
+    }
+    if (storedUser.friendIds.includes(targetUser.id)) {
+      res.status(409).json({ error: `${targetUser.name} さんはすでにフレンドです。` });
+      return;
+    }
+
+    // If the target already sent a pending request to us, auto-accept symmetrically
+    const reversePending = store.friendRequests.find(
+      (r) =>
+        r.fromUserId === targetUser.id &&
+        r.toUserId === storedUser.id &&
+        r.status === 'pending',
+    );
+    if (reversePending) {
+      reversePending.status = 'accepted';
+      if (!storedUser.friendIds.includes(targetUser.id)) {
+        storedUser.friendIds.push(targetUser.id);
+      }
+      if (!targetUser.friendIds.includes(storedUser.id)) {
+        targetUser.friendIds.push(storedUser.id);
+      }
+      saveStore(store);
+      broadcastToUser(storedUser.id, { type: 'friend:updated' });
+      broadcastToUser(targetUser.id, { type: 'friend:updated' });
+      res.json({ autoAccepted: true, friend: makeFriendSummary(targetUser) });
+      return;
+    }
+
+    const existingPending = store.friendRequests.find(
+      (r) =>
+        r.fromUserId === storedUser.id &&
+        r.toUserId === targetUser.id &&
+        r.status === 'pending',
+    );
+    if (existingPending) {
+      res.status(409).json({ error: `${targetUser.name} さんにはすでに申請済みです。` });
+      return;
+    }
+
+    const freq: FriendRequest = {
+      id: `freq-${crypto.randomBytes(6).toString('hex')}`,
+      fromUserId: storedUser.id,
+      fromUserName: storedUser.name,
+      fromUserEmail: storedUser.email,
+      fromUserAvatarColor: storedUser.avatarColor,
+      toUserId: targetUser.id,
+      toUserName: targetUser.name,
+      toUserEmail: targetUser.email,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    store.friendRequests.push(freq);
+    saveStore(store);
+    broadcastToUser(targetUser.id, { type: 'friend:updated', request: freq });
+    res.status(201).json({ request: freq });
+  });
+
+  app.post('/api/friends/requests/:id/respond', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { action } = req.body as { action?: 'accept' | 'decline' };
+    if (action !== 'accept' && action !== 'decline') {
+      res.status(400).json({ error: '不正な操作です。' });
+      return;
+    }
+
+    const store = loadStore();
+    const freq = store.friendRequests.find(
+      (r) => r.id === req.params.id && r.toUserId === user.id && r.status === 'pending',
+    );
+    if (!freq) {
+      res.status(404).json({ error: '対象のフレンド申請が見つかりません。' });
+      return;
+    }
+
+    const fromUser = store.users.find((u) => u.id === freq.fromUserId);
+    const toUser = store.users.find((u) => u.id === freq.toUserId);
+
+    freq.status = action === 'accept' ? 'accepted' : 'declined';
+    if (action === 'accept' && fromUser && toUser) {
+      if (!toUser.friendIds.includes(fromUser.id)) toUser.friendIds.push(fromUser.id);
+      if (!fromUser.friendIds.includes(toUser.id)) fromUser.friendIds.push(toUser.id);
+    }
+    saveStore(store);
+    broadcastToUser(freq.fromUserId, { type: 'friend:updated' });
+    broadcastToUser(freq.toUserId, { type: 'friend:updated' });
+    res.json({ request: freq });
+  });
+
+  app.delete('/api/friends/:friendId', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+    const friendUser = store.users.find((u) => u.id === req.params.friendId);
+    storedUser.friendIds = storedUser.friendIds.filter((id) => id !== req.params.friendId);
+    if (friendUser) {
+      friendUser.friendIds = friendUser.friendIds.filter((id) => id !== storedUser.id);
+    }
+    saveStore(store);
+    broadcastToUser(storedUser.id, { type: 'friend:updated' });
+    if (friendUser) {
+      broadcastToUser(friendUser.id, { type: 'friend:updated' });
+    }
+    res.json({ removed: true });
+  });
+
+  // --- Friend Share Group Routes (Multi-group capable) ---
   app.post('/api/group/create', authenticate, (req: AuthedRequest, res) => {
     const user = req.user!;
-    const { name } = req.body as { name?: string };
+    const { name, friendIds } = req.body as {
+      name?: string;
+      friendIds?: string[];
+    };
     const cleanName = (name || '').trim();
     if (!cleanName) {
       res.status(400).json({ error: 'グループ名を入力してください。' });
@@ -371,29 +734,43 @@ async function startServer() {
     const store = loadStore();
     const storedUser = store.users.find((u) => u.id === user.id)!;
 
-    // Remove from old group member list if switching
-    if (storedUser.groupId) {
-      const oldGroup = store.groups.find((g) => g.id === storedUser.groupId);
-      if (oldGroup) {
-        oldGroup.members = oldGroup.members.filter((m) => m.id !== storedUser.id);
+    const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
+    const members = [
+      {
+        id: storedUser.id,
+        name: storedUser.name,
+        email: storedUser.email,
+        provider: storedUser.provider,
+        avatarColor: storedUser.avatarColor,
+      },
+    ];
+
+    const validFriendIds = Array.isArray(friendIds)
+      ? friendIds.filter((fid) => storedUser.friendIds.includes(fid))
+      : [];
+
+    for (const fid of validFriendIds) {
+      const friend = store.users.find((u) => u.id === fid);
+      if (friend && !members.some((m) => m.id === friend.id)) {
+        members.push({
+          id: friend.id,
+          name: friend.name,
+          email: friend.email,
+          provider: friend.provider,
+          avatarColor: friend.avatarColor,
+        });
+        if (!friend.groupId) {
+          friend.groupId = groupId;
+        }
       }
     }
 
-    const groupId = `group-${crypto.randomBytes(6).toString('hex')}`;
     const newGroup: FamilyGroup = {
       id: groupId,
-      name: cleanName,
+      name: cleanName.slice(0, 60),
       inviteCode: createInviteCode(),
       createdBy: storedUser.id,
-      members: [
-        {
-          id: storedUser.id,
-          name: storedUser.name,
-          email: storedUser.email,
-          provider: storedUser.provider,
-          avatarColor: storedUser.avatarColor,
-        },
-      ],
+      members,
       baseCurrency: 'JPY',
       language: 'ja',
       defaultSharing: {
@@ -405,6 +782,8 @@ async function startServer() {
       defaultAlerts: {
         foodExpiryDays: 3,
         dailyMinQty: 1,
+        autoAddLowStock: true,
+        lowStockFoodQty: 0.5,
       },
       createdAt: new Date().toISOString(),
     };
@@ -412,9 +791,84 @@ async function startServer() {
     storedUser.groupId = groupId;
     store.groups.push(newGroup);
     store.categories.push(...createDefaultCategories(groupId));
+    appendChatMessage(store, {
+      groupId,
+      sender: storedUser,
+      kind: 'system',
+      text: `${storedUser.name} が共有グループ「${newGroup.name}」（${members.length}人）を作成しました。`,
+    });
     saveStore(store);
 
+    broadcastToGroupMembers(newGroup, { type: 'group:updated', groupId });
     res.json({ group: newGroup });
+  });
+
+  app.post('/api/group/switch', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { groupId } = req.body as { groupId?: string };
+    const store = loadStore();
+    const targetGroup = store.groups.find(
+      (g) => g.id === groupId && g.members.some((m) => m.id === user.id),
+    );
+    if (!targetGroup) {
+      res.status(404).json({ error: '指定されたグループが見つかりません。' });
+      return;
+    }
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+    storedUser.groupId = targetGroup.id;
+    saveStore(store);
+    res.json({ group: targetGroup });
+  });
+
+  app.post('/api/group/add-friend', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: '先にグループを選択または作成してください。' });
+      return;
+    }
+    const { friendId } = req.body as { friendId?: string };
+    const store = loadStore();
+    const storedUser = store.users.find((u) => u.id === user.id)!;
+    const group = store.groups.find(
+      (g) => g.id === storedUser.groupId && g.members.some((m) => m.id === storedUser.id),
+    );
+    if (!group) {
+      res.status(404).json({ error: 'グループが見つかりません。' });
+      return;
+    }
+    if (!friendId || !storedUser.friendIds.includes(friendId)) {
+      res.status(403).json({ error: 'フレンド一覧のユーザーのみグループに追加できます。' });
+      return;
+    }
+    const friend = store.users.find((u) => u.id === friendId);
+    if (!friend) {
+      res.status(404).json({ error: 'フレンドが見つかりません。' });
+      return;
+    }
+    if (group.members.some((m) => m.id === friend.id)) {
+      res.json({ group });
+      return;
+    }
+    group.members.push({
+      id: friend.id,
+      name: friend.name,
+      email: friend.email,
+      provider: friend.provider,
+      avatarColor: friend.avatarColor,
+    });
+    if (!friend.groupId) {
+      friend.groupId = group.id;
+    }
+    const msg = appendChatMessage(store, {
+      groupId: group.id,
+      sender: storedUser,
+      kind: 'system',
+      text: `${storedUser.name} がフレンドの ${friend.name} さんをグループへ招待しました。`,
+    });
+    saveStore(store);
+    broadcastToGroupMembers(group, { type: 'group:updated', groupId: group.id });
+    broadcastToGroup(group.id, { type: 'chat:message', message: msg });
+    res.json({ group });
   });
 
   app.post('/api/group/join', authenticate, (req: AuthedRequest, res) => {
@@ -434,20 +888,9 @@ async function startServer() {
     }
 
     const storedUser = store.users.find((u) => u.id === user.id)!;
-    if (storedUser.groupId === targetGroup.id) {
-      res.json({ group: targetGroup });
-      return;
-    }
-
-    if (storedUser.groupId) {
-      const oldGroup = store.groups.find((g) => g.id === storedUser.groupId);
-      if (oldGroup) {
-        oldGroup.members = oldGroup.members.filter((m) => m.id !== storedUser.id);
-      }
-    }
-
+    const alreadyMember = targetGroup.members.some((m) => m.id === storedUser.id);
     storedUser.groupId = targetGroup.id;
-    if (!targetGroup.members.some((m) => m.id === storedUser.id)) {
+    if (!alreadyMember) {
       targetGroup.members.push({
         id: storedUser.id,
         name: storedUser.name,
@@ -455,16 +898,29 @@ async function startServer() {
         provider: storedUser.provider,
         avatarColor: storedUser.avatarColor,
       });
+      const msg = appendChatMessage(store, {
+        groupId: targetGroup.id,
+        sender: storedUser,
+        kind: 'system',
+        text: `${storedUser.name} さんがグループに参加しました。`,
+      });
+      saveStore(store);
+      broadcastToGroup(targetGroup.id, { type: 'chat:message', message: msg });
+    } else {
+      saveStore(store);
     }
-    saveStore(store);
 
+    broadcastToGroupMembers(targetGroup, {
+      type: 'group:updated',
+      groupId: targetGroup.id,
+    });
     res.json({ group: targetGroup });
   });
 
   app.patch('/api/group/settings', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     if (!user.groupId) {
-      res.status(400).json({ error: '家族グループに所属していません。' });
+      res.status(400).json({ error: '共有グループに所属していません。' });
       return;
     }
     const store = loadStore();
@@ -543,9 +999,20 @@ async function startServer() {
       ) {
         group.defaultAlerts.dailyMinQty = roundQty(defaultAlerts.dailyMinQty);
       }
+      if (typeof defaultAlerts.autoAddLowStock === 'boolean') {
+        group.defaultAlerts.autoAddLowStock = defaultAlerts.autoAddLowStock;
+      }
+      if (
+        typeof defaultAlerts.lowStockFoodQty === 'number' &&
+        defaultAlerts.lowStockFoodQty >= 0 &&
+        defaultAlerts.lowStockFoodQty <= 500
+      ) {
+        group.defaultAlerts.lowStockFoodQty = roundQty(defaultAlerts.lowStockFoodQty);
+      }
     }
 
     saveStore(store);
+    broadcastToGroupMembers(group, { type: 'group:updated', groupId: group.id });
     res.json({ group });
   });
 
@@ -1293,6 +1760,19 @@ async function startServer() {
       };
       createdItems.push(newLot);
       store.items.push(newLot);
+      if (newLot.trackInventory || newLot.categoryKind === 'food' || newLot.categoryKind === 'daily') {
+        recordPurchaseHistoryEvent(store, {
+          groupId: newLot.groupId,
+          ownerId: newLot.ownerId,
+          itemName: newLot.itemName,
+          quantity: newLot.initialQuantity,
+          unit: newLot.unit,
+          categoryKind: newLot.categoryKind,
+          visibility: newLot.visibility,
+          source: 'inventory',
+          purchasedAt: newLot.purchaseDate,
+        });
+      }
     }
 
     if (createdItems.length === 0) {
@@ -1338,7 +1818,42 @@ async function startServer() {
       store.receipts.push(createdReceipt);
     }
 
+    const sharedAdded = createdItems.filter((i) => i.visibility === 'shared');
+    let addedChatMsg: GroupChatMessage | null = null;
+    if (sharedAdded.length > 0 && user.groupId) {
+      const previewNames = sharedAdded
+        .slice(0, 3)
+        .map((i) => i.itemName)
+        .join('、');
+      const extraCount =
+        sharedAdded.length > 3 ? ` 他${sharedAdded.length - 3}件` : '';
+      const storePrefix =
+        storeName && storeName.trim() ? `${storeName.trim()} から` : '';
+      addedChatMsg = appendChatMessage(store, {
+        groupId: user.groupId,
+        sender: user,
+        kind: 'inventory_add',
+        text: `${storePrefix}${sharedAdded.length}品を冷蔵庫・在庫に追加しました（${previewNames}${extraCount}）`,
+        metadata: {
+          itemNames: sharedAdded.map((i) => i.itemName),
+          itemCount: sharedAdded.length,
+          storeName: storeName?.trim() || undefined,
+        },
+      });
+    }
+
     saveStore(store);
+    if (user.groupId) {
+      if (addedChatMsg) {
+        broadcastToGroup(user.groupId, {
+          type: 'chat:message',
+          message: addedChatMsg,
+        });
+      }
+      if (sharedAdded.length > 0) {
+        broadcastToGroup(user.groupId, { type: 'inventory:updated' });
+      }
+    }
     res.status(201).json({ items: createdItems, receipt: createdReceipt });
   });
 
@@ -1499,9 +2014,23 @@ async function startServer() {
       return;
     }
 
+    const group = store.groups.find((g) => g.id === item.groupId) || null;
+    const itemKey = normalizeItemKey(item.itemName);
+    const beforePredictions = analyzeShoppingPredictions({
+      store,
+      user,
+      group,
+    });
+    const hadPredictionBefore = beforePredictions.predictionNotifications.some(
+      (p) =>
+        p.visibility === item.visibility &&
+        (p.itemId === item.id || normalizeItemKey(p.itemName) === itemKey),
+    );
+
     // Positive amount passed -> consume (subtract); negative amount -> restock/undo
     const nextQty = roundQty(item.remainingQuantity - deltaAmount);
-    const actualDelta = roundQty(nextQty - item.remainingQuantity);
+    const actualDelta =
+      Math.round((nextQty - item.remainingQuantity) * 1000) / 1000;
     item.remainingQuantity = nextQty;
     item.updatedAt = new Date().toISOString();
 
@@ -1516,8 +2045,149 @@ async function startServer() {
       createdAt: item.updatedAt,
     });
 
+    let usageChatMsg: GroupChatMessage | null = null;
+    if (item.visibility === 'shared' && item.groupId) {
+      const absDelta = Math.round(Math.abs(actualDelta) * 1000) / 1000;
+      const actionLabel =
+        actualDelta < 0
+          ? nextQty <= 0
+            ? '使い切りました'
+            : '使用しました'
+          : '戻しました（補充）';
+      usageChatMsg = appendChatMessage(store, {
+        groupId: item.groupId,
+        sender: user,
+        kind: 'inventory_use',
+        text: `${item.itemName} を ${absDelta}${item.unit} ${actionLabel}（残り ${nextQty}${item.unit}）`,
+        metadata: {
+          itemNames: [item.itemName],
+          delta: actualDelta,
+          remainingAfter: nextQty,
+          unit: item.unit,
+          categoryKind: item.categoryKind,
+        },
+      });
+    }
+
+    // Auto-add to shopping list if stock dropped to low/empty
+    let autoAddedShoppingItem: ShoppingListItem | null = null;
+    let autoAddChatMsg: GroupChatMessage | null = null;
+    if (actualDelta < 0) {
+      const autoRes = evaluateAutoAddLowStockItem({
+        store,
+        lot: item,
+        triggerUser: user,
+        group,
+      });
+      autoAddedShoppingItem = autoRes.addedItem;
+      if (autoAddedShoppingItem && item.visibility === 'shared' && item.groupId) {
+        autoAddChatMsg = appendChatMessage(store, {
+          groupId: item.groupId,
+          sender: user,
+          kind: 'shopping_update',
+          text: `${item.itemName} の在庫が少なくなったため（残り ${autoRes.totalScopeStock}${item.unit}）、共有の買い物リストへ自動追加しました`,
+          metadata: {
+            itemNames: [item.itemName],
+            remainingAfter: autoRes.totalScopeStock,
+            unit: item.unit,
+            categoryKind: item.categoryKind,
+          },
+        });
+      }
+    }
+
+    // Also apply any permitted predictive auto-adds when stock enters due-soon range
+    if (actualDelta < 0 && !autoAddedShoppingItem) {
+      const predAdded = applyPermittedPredictiveAutoAdds({
+        store,
+        user,
+        group,
+      });
+      const matched = predAdded.find(
+        (p) =>
+          p.visibility === item.visibility &&
+          normalizeItemKey(p.itemName) === itemKey,
+      );
+      if (matched) {
+        autoAddedShoppingItem = matched;
+        if (matched.visibility === 'shared' && item.groupId) {
+          autoAddChatMsg = appendChatMessage(store, {
+            groupId: item.groupId,
+            sender: user,
+            kind: 'shopping_update',
+            text: `${matched.itemName} の補充時期が近づいたため（予測許可ルール）、共有の買い物リストへ自動追加しました`,
+            metadata: {
+              itemNames: [matched.itemName],
+              categoryKind: matched.categoryKind,
+            },
+          });
+        }
+      }
+    }
+
+    const afterPredictions = analyzeShoppingPredictions({
+      store,
+      user,
+      group,
+    });
+    const triggeredPrediction =
+      actualDelta < 0
+        ? afterPredictions.predictionNotifications.find(
+            (p) =>
+              p.visibility === item.visibility &&
+              (p.itemId === item.id || normalizeItemKey(p.itemName) === itemKey),
+          ) || null
+        : null;
+    const isNewlyTriggeredPred = Boolean(triggeredPrediction && !hadPredictionBefore);
+
     saveStore(store);
-    res.json({ item });
+    if (item.visibility === 'shared' && item.groupId) {
+      if (usageChatMsg) {
+        broadcastToGroup(item.groupId, {
+          type: 'chat:message',
+          message: usageChatMsg,
+        });
+      }
+      if (autoAddChatMsg) {
+        broadcastToGroup(item.groupId, {
+          type: 'chat:message',
+          message: autoAddChatMsg,
+        });
+      }
+      if (autoAddedShoppingItem) {
+        broadcastToGroup(item.groupId, {
+          type: 'shopping:updated',
+          item: autoAddedShoppingItem,
+          autoAdded: true,
+        });
+      }
+      if (isNewlyTriggeredPred && triggeredPrediction) {
+        broadcastToGroup(item.groupId, {
+          type: 'prediction:alert',
+          notification: triggeredPrediction,
+        });
+      }
+      broadcastToGroup(item.groupId, { type: 'inventory:updated' });
+    } else {
+      if (autoAddedShoppingItem) {
+        broadcastToUser(item.ownerId, {
+          type: 'shopping:updated',
+          item: autoAddedShoppingItem,
+          autoAdded: true,
+        });
+      }
+      if (isNewlyTriggeredPred && triggeredPrediction) {
+        broadcastToUser(item.ownerId, {
+          type: 'prediction:alert',
+          notification: triggeredPrediction,
+        });
+      }
+    }
+    res.json({
+      item,
+      autoAddedShoppingItem,
+      triggeredPrediction: isNewlyTriggeredPred ? triggeredPrediction : null,
+    });
   });
 
   app.patch('/api/items/:id', authenticate, (req: AuthedRequest, res) => {
@@ -1543,6 +2213,7 @@ async function startServer() {
       trackInventory,
     } = req.body as Partial<InventoryLot>;
 
+    let qtyDecreased = false;
     if (typeof itemName === 'string' && itemName.trim()) {
       item.itemName = itemName.trim().slice(0, 80);
     }
@@ -1562,7 +2233,8 @@ async function startServer() {
     if (typeof remainingQuantity === 'number' && remainingQuantity >= 0) {
       const next = roundQty(remainingQuantity);
       if (next !== item.remainingQuantity) {
-        const diff = roundQty(next - item.remainingQuantity);
+        const diff = Math.round((next - item.remainingQuantity) * 1000) / 1000;
+        if (diff < 0) qtyDecreased = true;
         item.usageHistory.unshift({
           id: `log-${crypto.randomBytes(5).toString('hex')}`,
           userId: user.id,
@@ -1604,8 +2276,58 @@ async function startServer() {
       item.trackInventory = trackInventory;
     }
     item.updatedAt = new Date().toISOString();
+
+    const group = store.groups.find((g) => g.id === item.groupId) || null;
+    let autoAddedShoppingItem: ShoppingListItem | null = null;
+    let autoAddChatMsg: GroupChatMessage | null = null;
+    if (qtyDecreased) {
+      const autoRes = evaluateAutoAddLowStockItem({
+        store,
+        lot: item,
+        triggerUser: user,
+        group,
+      });
+      autoAddedShoppingItem = autoRes.addedItem;
+      if (autoAddedShoppingItem && item.visibility === 'shared' && item.groupId) {
+        autoAddChatMsg = appendChatMessage(store, {
+          groupId: item.groupId,
+          sender: user,
+          kind: 'shopping_update',
+          text: `${item.itemName} の在庫が少なくなったため（残り ${autoRes.totalScopeStock}${item.unit}）、共有の買い物リストへ自動追加しました`,
+          metadata: {
+            itemNames: [item.itemName],
+            remainingAfter: autoRes.totalScopeStock,
+            unit: item.unit,
+            categoryKind: item.categoryKind,
+          },
+        });
+      }
+    }
+
     saveStore(store);
-    res.json({ item });
+    if (item.visibility === 'shared' && item.groupId) {
+      if (autoAddChatMsg) {
+        broadcastToGroup(item.groupId, {
+          type: 'chat:message',
+          message: autoAddChatMsg,
+        });
+      }
+      if (autoAddedShoppingItem) {
+        broadcastToGroup(item.groupId, {
+          type: 'shopping:updated',
+          item: autoAddedShoppingItem,
+          autoAdded: true,
+        });
+      }
+      broadcastToGroup(item.groupId, { type: 'inventory:updated' });
+    } else if (autoAddedShoppingItem) {
+      broadcastToUser(item.ownerId, {
+        type: 'shopping:updated',
+        item: autoAddedShoppingItem,
+        autoAdded: true,
+      });
+    }
+    res.json({ item, autoAddedShoppingItem });
   });
 
   app.delete('/api/items/:id', authenticate, (req: AuthedRequest, res) => {
@@ -1676,6 +2398,542 @@ async function startServer() {
     res.sendFile(safePath);
   });
 
+  // --- Group Chat Routes ---
+  app.post('/api/chat/messages', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    if (!user.groupId) {
+      res.status(400).json({ error: 'グループに所属してからメッセージを送信してください。' });
+      return;
+    }
+    const { text } = req.body as { text?: string };
+    const cleanText = (text || '').trim();
+    if (!cleanText) {
+      res.status(400).json({ error: 'メッセージを入力してください。' });
+      return;
+    }
+    const store = loadStore();
+    const group = store.groups.find(
+      (g) => g.id === user.groupId && g.members.some((m) => m.id === user.id),
+    );
+    if (!group) {
+      res.status(403).json({ error: 'このグループのメンバーではありません。' });
+      return;
+    }
+
+    const msg = appendChatMessage(store, {
+      groupId: group.id,
+      sender: user,
+      kind: 'text',
+      text: cleanText,
+    });
+    saveStore(store);
+    broadcastToGroup(group.id, { type: 'chat:message', message: msg });
+    res.status(201).json({ message: msg });
+  });
+
+  // --- Shopping List Routes (Personal & Shared) ---
+  app.post('/api/shopping-list', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const {
+      itemName,
+      quantity,
+      unit,
+      categoryKind,
+      note,
+      visibility,
+      sourceItemId,
+    } = req.body as {
+      itemName?: string;
+      quantity?: number;
+      unit?: string;
+      categoryKind?: CategoryKind;
+      note?: string;
+      visibility?: Visibility;
+      sourceItemId?: string | null;
+    };
+    const cleanName = (itemName || '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: '商品名を入力してください。' });
+      return;
+    }
+    const vis: Visibility = visibility === 'personal' ? 'personal' : 'shared';
+    if (vis === 'shared' && !user.groupId) {
+      res.status(400).json({ error: 'グループ共有リストに追加するにはグループに所属してください。' });
+      return;
+    }
+
+    const validKind: CategoryKind =
+      categoryKind === 'food' ||
+      categoryKind === 'daily' ||
+      categoryKind === 'clothing' ||
+      categoryKind === 'other'
+        ? categoryKind
+        : 'food';
+
+    const store = loadStore();
+    const nowIso = new Date().toISOString();
+    const newItem: ShoppingListItem = {
+      id: `shop-${crypto.randomBytes(6).toString('hex')}`,
+      groupId: user.groupId || user.id,
+      ownerId: user.id,
+      ownerName: user.name,
+      itemName: cleanName.slice(0, 80),
+      quantity: roundQty(Number(quantity) > 0 ? Number(quantity) : 1),
+      unit: (unit || '個').trim().slice(0, 16),
+      categoryKind: validKind,
+      note: (note || '').trim().slice(0, 140),
+      visibility: vis,
+      checked: false,
+      checkedByUserId: null,
+      checkedByUserName: null,
+      checkedAt: null,
+      sourceItemId: sourceItemId || null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    store.shoppingList.unshift(newItem);
+    saveStore(store);
+
+    if (vis === 'shared' && user.groupId) {
+      broadcastToGroup(user.groupId, { type: 'shopping:updated', item: newItem });
+    } else {
+      broadcastToUser(user.id, { type: 'shopping:updated', item: newItem });
+    }
+    res.status(201).json({ item: newItem });
+  });
+
+  app.patch('/api/shopping-list/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const item = store.shoppingList.find((s) => s.id === req.params.id);
+    if (!item || !canAccessShoppingItem(user, item)) {
+      res.status(404).json({ error: '買い物リストの項目が見つかりません。' });
+      return;
+    }
+
+    const { itemName, quantity, unit, categoryKind, note, checked, visibility } =
+      req.body as Partial<ShoppingListItem>;
+
+    if (typeof itemName === 'string' && itemName.trim()) {
+      item.itemName = itemName.trim().slice(0, 80);
+    }
+    if (typeof quantity === 'number' && quantity > 0) {
+      item.quantity = roundQty(quantity);
+    }
+    if (typeof unit === 'string' && unit.trim()) {
+      item.unit = unit.trim().slice(0, 16);
+    }
+    if (
+      categoryKind === 'food' ||
+      categoryKind === 'daily' ||
+      categoryKind === 'clothing' ||
+      categoryKind === 'other'
+    ) {
+      item.categoryKind = categoryKind;
+    }
+    if (typeof note === 'string') {
+      item.note = note.trim().slice(0, 140);
+    }
+    const nowIso = new Date().toISOString();
+    if (typeof checked === 'boolean') {
+      const wasChecked = item.checked;
+      item.checked = checked;
+      if (checked) {
+        item.checkedByUserId = user.id;
+        item.checkedByUserName = user.name;
+        item.checkedAt = nowIso;
+        if (!wasChecked) {
+          recordPurchaseHistoryEvent(store, {
+            groupId: item.groupId,
+            ownerId: item.visibility === 'personal' ? item.ownerId : user.id,
+            itemName: item.itemName,
+            quantity: item.quantity,
+            unit: item.unit,
+            categoryKind: item.categoryKind,
+            visibility: item.visibility,
+            source: 'shopping_checked',
+            shoppingItemId: item.id,
+            purchasedAt: nowIso.slice(0, 10),
+          });
+        }
+      } else {
+        item.checkedByUserId = null;
+        item.checkedByUserName = null;
+        item.checkedAt = null;
+      }
+    }
+    if (
+      (visibility === 'shared' || visibility === 'personal') &&
+      item.ownerId === user.id
+    ) {
+      if (visibility === 'shared' && user.groupId) {
+        item.groupId = user.groupId;
+        item.visibility = 'shared';
+      } else if (visibility === 'personal') {
+        item.visibility = 'personal';
+      }
+    }
+    item.updatedAt = nowIso;
+    saveStore(store);
+
+    if (item.visibility === 'shared' && user.groupId) {
+      broadcastToGroup(user.groupId, { type: 'shopping:updated', item });
+    } else {
+      broadcastToUser(item.ownerId, { type: 'shopping:updated', item });
+    }
+    res.json({ item });
+  });
+
+  app.post(
+    '/api/shopping-list/suggestions/dismiss',
+    authenticate,
+    (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const { suggestionKey, lastPurchasedAt } = req.body as {
+        suggestionKey?: string;
+        lastPurchasedAt?: string;
+      };
+      if (!suggestionKey || !lastPurchasedAt) {
+        res.status(400).json({ error: '見送り対象の情報が不足しています。' });
+        return;
+      }
+      const store = loadStore();
+      const already = store.dismissedSuggestions.some(
+        (d) =>
+          d.suggestionKey === suggestionKey &&
+          d.userId === user.id &&
+          d.lastPurchasedAt === lastPurchasedAt,
+      );
+      if (!already) {
+        store.dismissedSuggestions.push({
+          suggestionKey,
+          userId: user.id,
+          lastPurchasedAt,
+          dismissedAt: new Date().toISOString(),
+        });
+        if (store.dismissedSuggestions.length > 500) {
+          store.dismissedSuggestions = store.dismissedSuggestions.slice(-500);
+        }
+        saveStore(store);
+      }
+      res.json({ dismissed: true });
+    },
+  );
+
+  app.post(
+    '/api/shopping-list/predictions/auto-add-permission',
+    authenticate,
+    (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const { rules } = req.body as {
+        rules?: { suggestionKey: string; enabled: boolean }[];
+      };
+      if (!Array.isArray(rules) || rules.length === 0) {
+        res.status(400).json({ error: '更新するルールを指定してください。' });
+        return;
+      }
+
+      const store = loadStore();
+      const group = user.groupId
+        ? store.groups.find((g) => g.id === user.groupId) || null
+        : null;
+      const nowIso = new Date().toISOString();
+      const newlyEnabledKeys: string[] = [];
+      let updatedCount = 0;
+
+      for (const r of rules) {
+        if (!r || typeof r.suggestionKey !== 'string' || typeof r.enabled !== 'boolean') {
+          continue;
+        }
+        const parts = r.suggestionKey.split('::');
+        if (parts.length < 3) continue;
+        const [vis, scopeId] = parts;
+        if (vis === 'personal' && scopeId !== user.id) {
+          res.status(403).json({ error: '他のユーザーの個人予測ルールは変更できません。' });
+          return;
+        }
+        if (vis === 'shared' && (!user.groupId || scopeId !== user.groupId)) {
+          res.status(403).json({ error: '所属グループ以外の共有予測ルールは変更できません。' });
+          return;
+        }
+
+        const existing = store.predictiveAutoAddRules.find(
+          (item) => item.suggestionKey === r.suggestionKey,
+        );
+        if (existing) {
+          existing.enabled = r.enabled;
+          existing.updatedBy = user.id;
+          existing.updatedAt = nowIso;
+        } else {
+          store.predictiveAutoAddRules.push({
+            suggestionKey: r.suggestionKey,
+            enabled: r.enabled,
+            updatedBy: user.id,
+            updatedAt: nowIso,
+          });
+        }
+        updatedCount += 1;
+        if (r.enabled) {
+          newlyEnabledKeys.push(r.suggestionKey);
+        }
+      }
+
+      const autoAddedItems =
+        newlyEnabledKeys.length > 0
+          ? applyPermittedPredictiveAutoAdds({
+              store,
+              user,
+              group,
+              onlySuggestionKeys: newlyEnabledKeys,
+            })
+          : [];
+
+      const sharedAdded = autoAddedItems.filter((i) => i.visibility === 'shared');
+      let chatMsg: GroupChatMessage | null = null;
+      if (sharedAdded.length > 0 && user.groupId) {
+        const names = sharedAdded.map((i) => i.itemName).join('、');
+        chatMsg = appendChatMessage(store, {
+          groupId: user.groupId,
+          sender: user,
+          kind: 'shopping_update',
+          text: `予測自動追加ルールにより ${names} を共有の買い物リストへ自動追加しました`,
+          metadata: {
+            itemNames: sharedAdded.map((i) => i.itemName),
+            itemCount: sharedAdded.length,
+          },
+        });
+      }
+
+      saveStore(store);
+
+      if (sharedAdded.length > 0 && user.groupId) {
+        if (chatMsg) {
+          broadcastToGroup(user.groupId, { type: 'chat:message', message: chatMsg });
+        }
+        broadcastToGroup(user.groupId, {
+          type: 'shopping:updated',
+          autoAdded: true,
+          item: sharedAdded[0],
+        });
+      } else if (autoAddedItems.some((i) => i.visibility === 'personal')) {
+        const personalFirst = autoAddedItems.find((i) => i.visibility === 'personal');
+        broadcastToUser(user.id, {
+          type: 'shopping:updated',
+          autoAdded: true,
+          item: personalFirst,
+        });
+      } else if (user.groupId) {
+        broadcastToGroup(user.groupId, { type: 'shopping:updated' });
+      }
+
+      res.json({ updatedCount, autoAddedItems });
+    },
+  );
+
+  app.delete('/api/shopping-list/:id', authenticate, (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const store = loadStore();
+    const idx = store.shoppingList.findIndex((s) => s.id === req.params.id);
+    if (idx === -1 || !canAccessShoppingItem(user, store.shoppingList[idx])) {
+      res.status(404).json({ error: '買い物リストの項目が見つかりません。' });
+      return;
+    }
+    const [removed] = store.shoppingList.splice(idx, 1);
+    saveStore(store);
+    if (removed.visibility === 'shared' && user.groupId) {
+      broadcastToGroup(user.groupId, { type: 'shopping:updated' });
+    } else {
+      broadcastToUser(user.id, { type: 'shopping:updated' });
+    }
+    res.json({ deleted: true });
+  });
+
+  app.post(
+    '/api/shopping-list/move-checked-to-inventory',
+    authenticate,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      if (!user.groupId) {
+        res.status(400).json({ error: '在庫へ登録するにはグループを作成または参加してください。' });
+        return;
+      }
+      const { ids } = req.body as { ids?: string[] };
+      const store = loadStore();
+      const group = store.groups.find((g) => g.id === user.groupId) || null;
+      const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+      const categories = store.categories.filter((c) => c.groupId === user.groupId);
+
+      const idFilter = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+      const targets = store.shoppingList.filter(
+        (s) =>
+          canAccessShoppingItem(user, s) &&
+          s.checked &&
+          (!idFilter || idFilter.has(s.id)),
+      );
+
+      if (targets.length === 0) {
+        res.status(400).json({ error: '購入済みにチェックされた品目がありません。' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayStr = nowIso.slice(0, 10);
+      const addedItems: InventoryLot[] = [];
+      const movedIds: string[] = [];
+
+      for (const s of targets) {
+        const matchedCat =
+          categories.find((c) => c.kind === s.categoryKind) ||
+          classifyItemMultilingual(s.itemName, categories).category;
+        const classified = classifyItemMultilingual(s.itemName, categories);
+
+        const newLot: InventoryLot = {
+          id: `item-${crypto.randomBytes(6).toString('hex')}`,
+          groupId: user.groupId,
+          ownerId: s.ownerId,
+          ownerName: s.ownerId === user.id ? user.name : s.ownerName,
+          itemName: s.itemName,
+          categoryId: matchedCat.id,
+          categoryName: matchedCat.name,
+          categoryKind: matchedCat.kind,
+          subcategory: classified.subcategory || matchedCat.subcategories[0] || '',
+          initialQuantity: s.quantity,
+          remainingQuantity: s.quantity,
+          unit: s.unit,
+          unitPrice: 0,
+          totalPrice: 0,
+          currency: baseCurrency,
+          originalUnitPrice: 0,
+          originalTotalPrice: 0,
+          exchangeRate: 1,
+          purchaseDate: todayStr,
+          expirationDate: null,
+          visibility: s.visibility,
+          alertThreshold: null,
+          receiptId: null,
+          barcode: null,
+          trackInventory: true,
+          usageHistory: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        store.items.push(newLot);
+        addedItems.push(newLot);
+        movedIds.push(s.id);
+        recordPurchaseHistoryEvent(store, {
+          groupId: newLot.groupId,
+          ownerId: newLot.ownerId,
+          itemName: newLot.itemName,
+          quantity: newLot.initialQuantity,
+          unit: newLot.unit,
+          categoryKind: newLot.categoryKind,
+          visibility: newLot.visibility,
+          source: 'shopping_checked',
+          shoppingItemId: s.id,
+          purchasedAt: todayStr,
+        });
+      }
+
+      const movedSet = new Set(movedIds);
+      store.shoppingList = store.shoppingList.filter((s) => !movedSet.has(s.id));
+
+      const sharedAdded = addedItems.filter((i) => i.visibility === 'shared');
+      let chatMsg: GroupChatMessage | null = null;
+      if (sharedAdded.length > 0) {
+        const namesSummary = sharedAdded
+          .slice(0, 3)
+          .map((i) => i.itemName)
+          .join('、');
+        const extra =
+          sharedAdded.length > 3 ? ` 他${sharedAdded.length - 3}件` : '';
+        chatMsg = appendChatMessage(store, {
+          groupId: user.groupId,
+          sender: user,
+          kind: 'inventory_add',
+          text: `買い物リストから${sharedAdded.length}品を購入し冷蔵庫・在庫に追加しました（${namesSummary}${extra}）`,
+          metadata: {
+            itemNames: sharedAdded.map((i) => i.itemName),
+            itemCount: sharedAdded.length,
+          },
+        });
+      }
+
+      saveStore(store);
+      if (chatMsg) {
+        broadcastToGroup(user.groupId, { type: 'chat:message', message: chatMsg });
+      }
+      if (sharedAdded.length > 0) {
+        broadcastToGroup(user.groupId, { type: 'inventory:updated' });
+      }
+      broadcastToGroup(user.groupId, { type: 'shopping:updated' });
+
+      res.json({ addedItems, movedIds, chatMessage: chatMsg });
+    },
+  );
+
+  // --- Expiring & Active Inventory Recipe Search (Kurashiru + International Cuisines) ---
+  app.post('/api/recipes/search', authenticate, async (req: AuthedRequest, res) => {
+    const user = req.user!;
+    const { ingredients, cuisine, keyword } = req.body as {
+      ingredients?: string[];
+      cuisine?: RecipeCuisineCode;
+      keyword?: string;
+    };
+
+    const store = loadStore();
+    const group = user.groupId
+      ? store.groups.find((g) => g.id === user.groupId) || null
+      : null;
+
+    const visibleFoodItems = store.items.filter(
+      (item) =>
+        canAccessRecord(user, item) &&
+        item.trackInventory &&
+        item.categoryKind === 'food' &&
+        item.remainingQuantity > 0,
+    );
+
+    const notifications = computeNotifications(visibleFoodItems, group);
+    const expiringItemIdSet = new Set(
+      notifications
+        .filter((n) => n.type === 'expiry')
+        .map((n) => n.itemId),
+    );
+    const expiringItemNames = Array.from(
+      new Set(
+        visibleFoodItems
+          .filter((i) => expiringItemIdSet.has(i.id))
+          .map((i) => i.itemName),
+      ),
+    );
+
+    const selectedIngredients =
+      Array.isArray(ingredients) && ingredients.length > 0
+        ? ingredients.filter((x): x is string => typeof x === 'string')
+        : expiringItemNames.length > 0
+          ? expiringItemNames.slice(0, 2)
+          : visibleFoodItems.slice(0, 2).map((i) => i.itemName);
+
+    try {
+      const result = await searchRecipesForInventory({
+        ingredients: selectedIngredients,
+        cuisine: cuisine || 'all',
+        keyword: typeof keyword === 'string' ? keyword : undefined,
+        inventoryItems: visibleFoodItems,
+        expiringItemNames,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? `レシピ検索に失敗しました: ${err.message}`
+            : 'レシピ検索に失敗しました',
+      });
+    }
+  });
+
   // --- Vite / Static Frontend ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -1693,7 +2951,7 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Kurashiko server running on http://localhost:${PORT}`);
   });
 }

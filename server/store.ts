@@ -4,14 +4,25 @@ import path from 'path';
 import type {
   CategoryDef,
   FamilyGroup,
+  FriendRequest,
+  FriendSummary,
+  GroupChatMessage,
   InventoryLot,
   NotificationItem,
+  PurchaseHistoryEvent,
   ReceiptFileRef,
   ReceiptRecord,
+  ShoppingListItem,
   SplitBillRecord,
   UserProfile,
   Visibility,
 } from '../src/types';
+import { normalizeItemKey } from '../src/utils/itemNormalization';
+import type {
+  AppliedPredictiveCycle,
+  DismissedSuggestionRecord,
+  PredictiveAutoAddRule,
+} from './shoppingLearning';
 
 export interface StoredUser extends UserProfile {
   passwordHash?: string;
@@ -28,10 +39,17 @@ export interface StoredFileMeta extends ReceiptFileRef {
 export interface StoreData {
   users: StoredUser[];
   groups: FamilyGroup[];
+  friendRequests: FriendRequest[];
   categories: CategoryDef[];
   items: InventoryLot[];
   receipts: ReceiptRecord[];
   splitBills: SplitBillRecord[];
+  chatMessages: GroupChatMessage[];
+  shoppingList: ShoppingListItem[];
+  purchaseHistory: PurchaseHistoryEvent[];
+  dismissedSuggestions: DismissedSuggestionRecord[];
+  predictiveAutoAddRules: PredictiveAutoAddRule[];
+  appliedPredictiveCycles: AppliedPredictiveCycle[];
   files: StoredFileMeta[];
 }
 
@@ -150,6 +168,8 @@ function buildSeedStore(): StoreData {
     provider: 'email',
     groupId,
     avatarColor: '#0F766E',
+    friendCode: 'KENTA-101',
+    friendIds: ['user-misaki', 'user-ren'],
     isDemo: true,
   };
   const misaki: StoredUser = {
@@ -159,12 +179,25 @@ function buildSeedStore(): StoreData {
     provider: 'google',
     groupId,
     avatarColor: '#0369A1',
+    friendCode: 'MISAK-202',
+    friendIds: ['user-kenta'],
+    isDemo: true,
+  };
+  const ren: StoredUser = {
+    id: 'user-ren',
+    name: '高橋 蓮',
+    email: 'ren@kurashiko.demo',
+    provider: 'apple',
+    groupId: null,
+    avatarColor: '#4338CA',
+    friendCode: 'REN-303',
+    friendIds: ['user-kenta'],
     isDemo: true,
   };
 
   const group: FamilyGroup = {
     id: groupId,
-    name: '佐藤家',
+    name: '家族',
     inviteCode: 'SATO-2026',
     createdBy: kenta.id,
     members: [
@@ -194,6 +227,8 @@ function buildSeedStore(): StoreData {
     defaultAlerts: {
       foodExpiryDays: 3,
       dailyMinQty: 1,
+      autoAddLowStock: true,
+      lowStockFoodQty: 0.5,
     },
     createdAt: isoTimestampOffset(-240),
   };
@@ -219,7 +254,7 @@ function buildSeedStore(): StoreData {
       categoryKind: 'food',
       subcategory: '乳製品・卵',
       initialQuantity: 1,
-      remainingQuantity: 1,
+      remainingQuantity: 0.5,
       unit: '本',
       unitPrice: 238,
       totalPrice: 238,
@@ -392,7 +427,7 @@ function buildSeedStore(): StoreData {
       categoryKind: 'food',
       subcategory: '乳製品・卵',
       initialQuantity: 10,
-      remainingQuantity: 6,
+      remainingQuantity: 3,
       unit: '個',
       unitPrice: 288,
       totalPrice: 288,
@@ -412,15 +447,107 @@ function buildSeedStore(): StoreData {
           id: 'log-6',
           userId: kenta.id,
           userName: kenta.name,
-          delta: -4,
-          remainingAfter: 6,
+          delta: -7,
+          remainingAfter: 3,
           unit: '個',
-          note: '朝食用に4個使用',
-          createdAt: isoTimestampOffset(-24),
+          note: '朝食用・お菓子作りに使用',
+          createdAt: isoTimestampOffset(-12),
         },
       ],
       createdAt: isoTimestampOffset(-72),
-      updatedAt: isoTimestampOffset(-24),
+      updatedAt: isoTimestampOffset(-12),
+    },
+    {
+      id: 'item-bread',
+      groupId,
+      ownerId: misaki.id,
+      ownerName: misaki.name,
+      itemName: '超熟食パン 6枚切',
+      categoryId: foodCatId,
+      categoryName: '食材',
+      categoryKind: 'food',
+      subcategory: 'パン・菓子',
+      initialQuantity: 6,
+      remainingQuantity: 2,
+      unit: '枚',
+      unitPrice: 178,
+      totalPrice: 178,
+      currency: 'JPY',
+      originalUnitPrice: 178,
+      originalTotalPrice: 178,
+      exchangeRate: 1,
+      purchaseDate: isoDateOffset(-3),
+      expirationDate: isoDateOffset(2),
+      visibility: 'shared',
+      alertThreshold: 3,
+      receiptId: null,
+      barcode: null,
+      trackInventory: true,
+      usageHistory: [
+        {
+          id: 'log-bread-1',
+          userId: kenta.id,
+          userName: kenta.name,
+          delta: -2,
+          remainingAfter: 4,
+          unit: '枚',
+          note: '朝食トースト',
+          createdAt: isoTimestampOffset(-36),
+        },
+        {
+          id: 'log-bread-2',
+          userId: misaki.id,
+          userName: misaki.name,
+          delta: -2,
+          remainingAfter: 2,
+          unit: '枚',
+          note: '朝食トースト',
+          createdAt: isoTimestampOffset(-10),
+        },
+      ],
+      createdAt: isoTimestampOffset(-72),
+      updatedAt: isoTimestampOffset(-10),
+    },
+    {
+      id: 'item-kenta-coffee',
+      groupId,
+      ownerId: kenta.id,
+      ownerName: kenta.name,
+      itemName: 'ドリップコーヒー 10袋入',
+      categoryId: foodCatId,
+      categoryName: '食材',
+      categoryKind: 'food',
+      subcategory: '飲料',
+      initialQuantity: 10,
+      remainingQuantity: 2,
+      unit: '袋',
+      unitPrice: 498,
+      totalPrice: 498,
+      currency: 'JPY',
+      originalUnitPrice: 498,
+      originalTotalPrice: 498,
+      exchangeRate: 1,
+      purchaseDate: isoDateOffset(-7),
+      expirationDate: isoDateOffset(120),
+      visibility: 'personal',
+      alertThreshold: null,
+      receiptId: null,
+      barcode: null,
+      trackInventory: true,
+      usageHistory: [
+        {
+          id: 'log-coffee-1',
+          userId: kenta.id,
+          userName: kenta.name,
+          delta: -8,
+          remainingAfter: 2,
+          unit: '袋',
+          note: 'リモートワーク中に毎日飲用',
+          createdAt: isoTimestampOffset(-16),
+        },
+      ],
+      createdAt: isoTimestampOffset(-168),
+      updatedAt: isoTimestampOffset(-16),
     },
     {
       id: 'item-dish-soap',
@@ -669,13 +796,242 @@ function buildSeedStore(): StoreData {
     },
   ];
 
+  const friendRequests: FriendRequest[] = [
+    {
+      id: 'freq-seed-ren-misaki',
+      fromUserId: ren.id,
+      fromUserName: ren.name,
+      fromUserEmail: ren.email,
+      fromUserAvatarColor: ren.avatarColor,
+      toUserId: misaki.id,
+      toUserName: misaki.name,
+      toUserEmail: misaki.email,
+      status: 'pending',
+      createdAt: isoTimestampOffset(-6),
+    },
+  ];
+
+  const chatMessages: GroupChatMessage[] = [
+    {
+      id: 'chat-seed-1',
+      groupId,
+      senderId: kenta.id,
+      senderName: kenta.name,
+      senderAvatarColor: kenta.avatarColor,
+      kind: 'inventory_add',
+      text: 'スーパーまるよし 中央店 から4品を冷蔵庫・在庫に追加しました（北海道おいしい牛乳 1000ml、キャベツ、国産豚こま切れ 他1件）',
+      metadata: {
+        itemNames: ['北海道おいしい牛乳 1000ml', 'キャベツ', '国産豚こま切れ', 'こだわり赤玉たまご'],
+        itemCount: 4,
+        storeName: 'スーパーまるよし 中央店',
+      },
+      createdAt: isoTimestampOffset(-72),
+    },
+    {
+      id: 'chat-seed-2',
+      groupId,
+      senderId: misaki.id,
+      senderName: misaki.name,
+      senderAvatarColor: misaki.avatarColor,
+      kind: 'inventory_use',
+      text: '国産豚こま切れ を 150g 使用しました（残り 200g）',
+      metadata: {
+        itemNames: ['国産豚こま切れ'],
+        delta: -150,
+        remainingAfter: 200,
+        unit: 'g',
+        categoryKind: 'food',
+      },
+      createdAt: isoTimestampOffset(-14),
+    },
+    {
+      id: 'chat-seed-3',
+      groupId,
+      senderId: misaki.id,
+      senderName: misaki.name,
+      senderAvatarColor: misaki.avatarColor,
+      kind: 'text',
+      text: '今夜は野菜炒めにするね！牛乳と豚肉がそろそろ期限近いかも。',
+      createdAt: isoTimestampOffset(-8),
+    },
+    {
+      id: 'chat-seed-4',
+      groupId,
+      senderId: kenta.id,
+      senderName: kenta.name,
+      senderAvatarColor: kenta.avatarColor,
+      kind: 'text',
+      text: '了解！補充用の洗剤と牛乳を買い物リストに入れておいたよ。',
+      createdAt: isoTimestampOffset(-4),
+    },
+  ];
+
+  const shoppingList: ShoppingListItem[] = [
+    {
+      id: 'shop-seed-1',
+      groupId,
+      ownerId: kenta.id,
+      ownerName: kenta.name,
+      itemName: '北海道おいしい牛乳 1000ml',
+      quantity: 2,
+      unit: '本',
+      categoryKind: 'food',
+      note: '期限間近の補充用',
+      visibility: 'shared',
+      checked: false,
+      checkedByUserId: null,
+      checkedByUserName: null,
+      checkedAt: null,
+      sourceItemId: 'item-milk-lot1',
+      createdAt: isoTimestampOffset(-5),
+      updatedAt: isoTimestampOffset(-5),
+    },
+    {
+      id: 'shop-seed-2',
+      groupId,
+      ownerId: misaki.id,
+      ownerName: misaki.name,
+      itemName: '食器用洗剤 詰替用',
+      quantity: 1,
+      unit: '本',
+      categoryKind: 'daily',
+      note: '残り1本になったため',
+      visibility: 'shared',
+      checked: false,
+      checkedByUserId: null,
+      checkedByUserName: null,
+      checkedAt: null,
+      sourceItemId: 'item-dish-soap',
+      createdAt: isoTimestampOffset(-4),
+      updatedAt: isoTimestampOffset(-4),
+    },
+    {
+      id: 'shop-seed-3',
+      groupId,
+      ownerId: misaki.id,
+      ownerName: misaki.name,
+      itemName: '新玉ねぎ',
+      quantity: 3,
+      unit: '個',
+      categoryKind: 'food',
+      note: 'カレー・サラダ用',
+      visibility: 'shared',
+      checked: true,
+      checkedByUserId: misaki.id,
+      checkedByUserName: misaki.name,
+      checkedAt: isoTimestampOffset(-1),
+      sourceItemId: null,
+      createdAt: isoTimestampOffset(-3),
+      updatedAt: isoTimestampOffset(-1),
+    },
+    {
+      id: 'shop-seed-personal-1',
+      groupId,
+      ownerId: kenta.id,
+      ownerName: kenta.name,
+      itemName: 'プロテインバー（個人用）',
+      quantity: 5,
+      unit: '本',
+      categoryKind: 'food',
+      note: 'ジム帰り用・自分だけのリスト',
+      visibility: 'personal',
+      checked: false,
+      checkedByUserId: null,
+      checkedByUserName: null,
+      checkedAt: null,
+      sourceItemId: null,
+      createdAt: isoTimestampOffset(-2),
+      updatedAt: isoTimestampOffset(-2),
+    },
+  ];
+
+  const purchaseHistory: PurchaseHistoryEvent[] = [
+    // 食パン: 週2回以上（約3.5日毎）
+    ...[-17, -14, -10, -7, -3].map((offset, idx) => ({
+      id: `ph-seed-bread-${idx}`,
+      groupId,
+      ownerId: idx % 2 === 0 ? kenta.id : misaki.id,
+      itemName: '超熟食パン 6枚切',
+      normalizedKey: normalizeItemKey('超熟食パン 6枚切'),
+      quantity: 6,
+      unit: '枚',
+      categoryKind: 'food' as const,
+      visibility: 'shared' as const,
+      source: 'seed' as const,
+      purchasedAt: isoDateOffset(offset),
+    })),
+    // たまご: 1週間毎（7日毎）
+    ...[-24, -17, -10, -3].map((offset, idx) => ({
+      id: `ph-seed-egg-${idx}`,
+      groupId,
+      ownerId: kenta.id,
+      itemName: 'こだわり赤玉たまご',
+      normalizedKey: normalizeItemKey('こだわり赤玉たまご'),
+      quantity: 10,
+      unit: '個',
+      categoryKind: 'food' as const,
+      visibility: 'shared' as const,
+      source: 'seed' as const,
+      purchasedAt: isoDateOffset(offset),
+    })),
+    // 牛乳: 週2回程度（3〜4日毎）
+    ...[-14, -11, -7, -5, 0].map((offset, idx) => ({
+      id: `ph-seed-milk-${idx}`,
+      groupId,
+      ownerId: idx % 2 === 0 ? kenta.id : misaki.id,
+      itemName: '北海道おいしい牛乳 1000ml',
+      normalizedKey: normalizeItemKey('北海道おいしい牛乳 1000ml'),
+      quantity: 1,
+      unit: '本',
+      categoryKind: 'food' as const,
+      visibility: 'shared' as const,
+      source: 'seed' as const,
+      purchasedAt: isoDateOffset(offset),
+    })),
+    // 健太の自分用: ドリップコーヒー 1週間毎（自分用にのみ提案・通知される）
+    ...[-21, -14, -7].map((offset, idx) => ({
+      id: `ph-seed-coffee-${idx}`,
+      groupId,
+      ownerId: kenta.id,
+      itemName: 'ドリップコーヒー 10袋入',
+      normalizedKey: normalizeItemKey('ドリップコーヒー 10袋入'),
+      quantity: 10,
+      unit: '袋',
+      categoryKind: 'food' as const,
+      visibility: 'personal' as const,
+      source: 'seed' as const,
+      purchasedAt: isoDateOffset(offset),
+    })),
+    // 豚こま切れ: 平均10日周期（在庫十分な定番品例）
+    ...[-22, -12, -2].map((offset, idx) => ({
+      id: `ph-seed-pork-${idx}`,
+      groupId,
+      ownerId: kenta.id,
+      itemName: '国産豚こま切れ',
+      normalizedKey: normalizeItemKey('国産豚こま切れ'),
+      quantity: 350,
+      unit: 'g',
+      categoryKind: 'food' as const,
+      visibility: 'shared' as const,
+      source: 'seed' as const,
+      purchasedAt: isoDateOffset(offset),
+    })),
+  ];
+
   return {
-    users: [kenta, misaki],
+    users: [kenta, misaki, ren],
     groups: [group],
+    friendRequests,
     categories,
     items,
     receipts,
     splitBills: [],
+    chatMessages,
+    shoppingList,
+    purchaseHistory,
+    dismissedSuggestions: [],
+    predictiveAutoAddRules: [],
+    appliedPredictiveCycles: [],
     files: [],
   };
 }
@@ -684,9 +1040,86 @@ function migrateStore(data: StoreData): StoreData {
   if (!Array.isArray(data.splitBills)) {
     data.splitBills = [];
   }
+  if (!Array.isArray(data.friendRequests)) {
+    data.friendRequests = [];
+  }
+  if (!Array.isArray(data.chatMessages)) {
+    data.chatMessages = [];
+  }
+  if (!Array.isArray(data.shoppingList)) {
+    data.shoppingList = [];
+  }
+  if (!Array.isArray(data.purchaseHistory)) {
+    data.purchaseHistory = [];
+  }
+  if (!Array.isArray(data.dismissedSuggestions)) {
+    data.dismissedSuggestions = [];
+  }
+  if (!Array.isArray(data.predictiveAutoAddRules)) {
+    data.predictiveAutoAddRules = [];
+  }
+  if (!Array.isArray(data.appliedPredictiveCycles)) {
+    data.appliedPredictiveCycles = [];
+  }
+
+  // Ensure demo user-ren exists for friend workflow testing
+  if (!data.users.some((u) => u.id === 'user-ren')) {
+    data.users.push({
+      id: 'user-ren',
+      name: '高橋 蓮',
+      email: 'ren@kurashiko.demo',
+      provider: 'apple',
+      groupId: null,
+      avatarColor: '#4338CA',
+      friendCode: 'REN-303',
+      friendIds: ['user-kenta'],
+      isDemo: true,
+    });
+  }
+
+  for (const u of data.users) {
+    if (!u.friendCode) {
+      if (u.id === 'user-kenta') u.friendCode = 'KENTA-101';
+      else if (u.id === 'user-misaki') u.friendCode = 'MISAK-202';
+      else if (u.id === 'user-ren') u.friendCode = 'REN-303';
+      else u.friendCode = createFriendCode();
+    }
+    if (!Array.isArray(u.friendIds)) {
+      u.friendIds = [];
+    }
+  }
+
+  // Ensure seeded friends are connected if present
+  const kenta = data.users.find((u) => u.id === 'user-kenta');
+  const misaki = data.users.find((u) => u.id === 'user-misaki');
+  const ren = data.users.find((u) => u.id === 'user-ren');
+  if (kenta && misaki) {
+    if (!kenta.friendIds.includes(misaki.id)) kenta.friendIds.push(misaki.id);
+    if (!misaki.friendIds.includes(kenta.id)) misaki.friendIds.push(kenta.id);
+  }
+  if (kenta && ren) {
+    if (!kenta.friendIds.includes(ren.id)) kenta.friendIds.push(ren.id);
+    if (!ren.friendIds.includes(kenta.id)) ren.friendIds.push(kenta.id);
+  }
+
   for (const g of data.groups) {
     if (!g.baseCurrency) g.baseCurrency = 'JPY';
     if (!g.language) g.language = 'ja';
+    if (!g.defaultAlerts) {
+      g.defaultAlerts = {
+        foodExpiryDays: 3,
+        dailyMinQty: 1,
+        autoAddLowStock: true,
+        lowStockFoodQty: 0.5,
+      };
+    } else {
+      if (typeof g.defaultAlerts.autoAddLowStock !== 'boolean') {
+        g.defaultAlerts.autoAddLowStock = true;
+      }
+      if (typeof g.defaultAlerts.lowStockFoodQty !== 'number') {
+        g.defaultAlerts.lowStockFoodQty = 0.5;
+      }
+    }
     // Ensure dining and travel categories exist on existing groups
     const groupCats = data.categories.filter((c) => c.groupId === g.id);
     if (!groupCats.some((c) => c.id === `cat-dining-${g.id}`)) {
@@ -716,6 +1149,155 @@ function migrateStore(data: StoreData): StoreData {
         isDefault: true,
       });
     }
+  }
+
+  // Backfill purchaseHistory for existing seeded demo stores that don't have it yet
+  if (data.purchaseHistory.length === 0 && data.groups.some((g) => g.id === 'group-sato')) {
+    const satoGroupId = 'group-sato';
+    const seedFoodCat =
+      data.categories.find((c) => c.groupId === satoGroupId && c.kind === 'food')?.id ||
+      `cat-food-${satoGroupId}`;
+    if (!data.items.some((i) => i.id === 'item-bread')) {
+      data.items.push({
+        id: 'item-bread',
+        groupId: satoGroupId,
+        ownerId: 'user-misaki',
+        ownerName: '佐藤 美咲',
+        itemName: '超熟食パン 6枚切',
+        categoryId: seedFoodCat,
+        categoryName: '食材',
+        categoryKind: 'food',
+        subcategory: 'パン・菓子',
+        initialQuantity: 6,
+        remainingQuantity: 2,
+        unit: '枚',
+        unitPrice: 178,
+        totalPrice: 178,
+        currency: 'JPY',
+        originalUnitPrice: 178,
+        originalTotalPrice: 178,
+        exchangeRate: 1,
+        purchaseDate: isoDateOffset(-3),
+        expirationDate: isoDateOffset(2),
+        visibility: 'shared',
+        alertThreshold: 3,
+        receiptId: null,
+        barcode: null,
+        trackInventory: true,
+        usageHistory: [
+          {
+            id: 'log-bread-1',
+            userId: 'user-kenta',
+            userName: '佐藤 健太',
+            delta: -2,
+            remainingAfter: 4,
+            unit: '枚',
+            note: '朝食トースト',
+            createdAt: isoTimestampOffset(-36),
+          },
+          {
+            id: 'log-bread-2',
+            userId: 'user-misaki',
+            userName: '佐藤 美咲',
+            delta: -2,
+            remainingAfter: 2,
+            unit: '枚',
+            note: '朝食トースト',
+            createdAt: isoTimestampOffset(-10),
+          },
+        ],
+        createdAt: isoTimestampOffset(-72),
+        updatedAt: isoTimestampOffset(-10),
+      });
+    }
+    if (!data.items.some((i) => i.id === 'item-kenta-coffee')) {
+      data.items.push({
+        id: 'item-kenta-coffee',
+        groupId: satoGroupId,
+        ownerId: 'user-kenta',
+        ownerName: '佐藤 健太',
+        itemName: 'ドリップコーヒー 10袋入',
+        categoryId: seedFoodCat,
+        categoryName: '食材',
+        categoryKind: 'food',
+        subcategory: '飲料',
+        initialQuantity: 10,
+        remainingQuantity: 2,
+        unit: '袋',
+        unitPrice: 498,
+        totalPrice: 498,
+        currency: 'JPY',
+        originalUnitPrice: 498,
+        originalTotalPrice: 498,
+        exchangeRate: 1,
+        purchaseDate: isoDateOffset(-7),
+        expirationDate: isoDateOffset(120),
+        visibility: 'personal',
+        alertThreshold: null,
+        receiptId: null,
+        barcode: null,
+        trackInventory: true,
+        usageHistory: [
+          {
+            id: 'log-coffee-1',
+            userId: 'user-kenta',
+            userName: '佐藤 健太',
+            delta: -8,
+            remainingAfter: 2,
+            unit: '袋',
+            note: 'リモートワーク中に毎日飲用',
+            createdAt: isoTimestampOffset(-16),
+          },
+        ],
+        createdAt: isoTimestampOffset(-168),
+        updatedAt: isoTimestampOffset(-16),
+      });
+    }
+    const eggsLot = data.items.find((i) => i.id === 'item-eggs');
+    if (eggsLot && eggsLot.remainingQuantity >= 6) {
+      eggsLot.remainingQuantity = 3;
+    }
+    data.purchaseHistory.push(
+      ...[-17, -14, -10, -7, -3].map((offset, idx) => ({
+        id: `ph-seed-bread-${idx}`,
+        groupId: satoGroupId,
+        ownerId: idx % 2 === 0 ? 'user-kenta' : 'user-misaki',
+        itemName: '超熟食パン 6枚切',
+        normalizedKey: normalizeItemKey('超熟食パン 6枚切'),
+        quantity: 6,
+        unit: '枚',
+        categoryKind: 'food' as const,
+        visibility: 'shared' as const,
+        source: 'seed' as const,
+        purchasedAt: isoDateOffset(offset),
+      })),
+      ...[-24, -17, -10, -3].map((offset, idx) => ({
+        id: `ph-seed-egg-${idx}`,
+        groupId: satoGroupId,
+        ownerId: 'user-kenta',
+        itemName: 'こだわり赤玉たまご',
+        normalizedKey: normalizeItemKey('こだわり赤玉たまご'),
+        quantity: 10,
+        unit: '個',
+        categoryKind: 'food' as const,
+        visibility: 'shared' as const,
+        source: 'seed' as const,
+        purchasedAt: isoDateOffset(offset),
+      })),
+      ...[-21, -14, -7].map((offset, idx) => ({
+        id: `ph-seed-coffee-${idx}`,
+        groupId: satoGroupId,
+        ownerId: 'user-kenta',
+        itemName: 'ドリップコーヒー 10袋入',
+        normalizedKey: normalizeItemKey('ドリップコーヒー 10袋入'),
+        quantity: 10,
+        unit: '袋',
+        categoryKind: 'food' as const,
+        visibility: 'personal' as const,
+        source: 'seed' as const,
+        purchasedAt: isoDateOffset(offset),
+      })),
+    );
   }
   for (const item of data.items) {
     if (!item.currency) item.currency = 'JPY';
@@ -840,6 +1422,20 @@ export function sanitizeUser(user: StoredUser): UserProfile {
     provider: user.provider,
     groupId: user.groupId,
     avatarColor: user.avatarColor,
+    friendCode: user.friendCode || '',
+    friendIds: Array.isArray(user.friendIds) ? [...user.friendIds] : [],
+    isDemo: user.isDemo,
+  };
+}
+
+export function makeFriendSummary(user: StoredUser): FriendSummary {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    provider: user.provider,
+    avatarColor: user.avatarColor,
+    friendCode: user.friendCode || '',
     isDemo: user.isDemo,
   };
 }
@@ -915,9 +1511,21 @@ export function canAccessRecord(
   return false;
 }
 
+export function canAccessShoppingItem(
+  user: StoredUser,
+  item: ShoppingListItem,
+): boolean {
+  if (item.visibility === 'personal') {
+    return item.ownerId === user.id;
+  }
+  return Boolean(user.groupId && item.groupId === user.groupId);
+}
+
 export function computeNotifications(
   items: InventoryLot[],
   group: FamilyGroup | null,
+  predictionNotifications: NotificationItem[] = [],
+  shoppingList: ShoppingListItem[] = [],
 ): NotificationItem[] {
   const defaultFoodDays = group?.defaultAlerts.foodExpiryDays ?? 3;
   const defaultDailyMin = group?.defaultAlerts.dailyMinQty ?? 1;
@@ -925,6 +1533,19 @@ export function computeNotifications(
   today.setHours(0, 0, 0, 0);
 
   const notifications: NotificationItem[] = [];
+
+  const isAlreadyInShoppingList = (item: InventoryLot): boolean => {
+    const key = normalizeItemKey(item.itemName);
+    return shoppingList.some(
+      (s) =>
+        !s.checked &&
+        s.visibility === item.visibility &&
+        (s.visibility === 'personal'
+          ? s.ownerId === item.ownerId
+          : s.groupId === item.groupId) &&
+        (s.sourceItemId === item.id || normalizeItemKey(s.itemName) === key),
+    );
+  };
 
   for (const item of items) {
     if (!item.trackInventory || item.remainingQuantity <= 0) continue;
@@ -954,6 +1575,8 @@ export function computeNotifications(
           daysLeft,
           remainingQuantity: item.remainingQuantity,
           unit: item.unit,
+          autoAddedToShopping: isAlreadyInShoppingList(item),
+          categoryKind: item.categoryKind,
         });
       }
     }
@@ -971,9 +1594,15 @@ export function computeNotifications(
           visibility: item.visibility,
           remainingQuantity: item.remainingQuantity,
           unit: item.unit,
+          autoAddedToShopping: isAlreadyInShoppingList(item),
+          categoryKind: item.categoryKind,
         });
       }
     }
+  }
+
+  for (const pred of predictionNotifications) {
+    notifications.push(pred);
   }
 
   return notifications.sort((a, b) => {
@@ -990,6 +1619,16 @@ export function createInviteCode(): string {
   }
   const suffix = crypto.randomInt(1000, 9999);
   return `${code}-${suffix}`;
+}
+
+export function createFriendCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let prefix = '';
+  for (let i = 0; i < 4; i++) {
+    prefix += chars[crypto.randomInt(chars.length)];
+  }
+  const suffix = crypto.randomInt(100, 999);
+  return `${prefix}-${suffix}`;
 }
 
 export function pickAvatarColor(seed: string): string {

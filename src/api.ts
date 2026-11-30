@@ -7,13 +7,20 @@ import type {
   CurrencyCode,
   DatasetReceiptSample,
   FamilyGroup,
+  FriendRequest,
+  FriendSummary,
+  GroupChatMessage,
   InventoryLot,
+  NotificationItem,
   OcrLanguage,
   OcrMode,
   OcrReceiptResponse,
   OcrRestaurantResponse,
   ReceiptFileRef,
   ReceiptRecord,
+  RecipeCuisineCode,
+  RecipeSearchResponse,
+  ShoppingListItem,
   SplitBillRecord,
   UserProfile,
   Visibility,
@@ -123,10 +130,49 @@ export const api = {
 
   getState: () => apiRequest<AppStatePayload>('/api/state'),
 
-  createGroup: (name: string) =>
+  sendFriendRequest: (target: string) =>
+    apiRequest<{
+      request?: FriendRequest;
+      autoAccepted?: boolean;
+      friend?: FriendSummary;
+    }>('/api/friends/request', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+
+  respondFriendRequest: (id: string, action: 'accept' | 'decline') =>
+    apiRequest<{ request: FriendRequest }>(
+      `/api/friends/requests/${encodeURIComponent(id)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      },
+    ),
+
+  removeFriend: (friendId: string) =>
+    apiRequest<{ removed: boolean }>(
+      `/api/friends/${encodeURIComponent(friendId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  createGroup: (name: string, friendIds?: string[]) =>
     apiRequest<{ group: FamilyGroup }>('/api/group/create', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, friendIds }),
+    }),
+
+  switchGroup: (groupId: string) =>
+    apiRequest<{ group: FamilyGroup }>('/api/group/switch', {
+      method: 'POST',
+      body: JSON.stringify({ groupId }),
+    }),
+
+  addFriendToGroup: (friendId: string) =>
+    apiRequest<{ group: FamilyGroup }>('/api/group/add-friend', {
+      method: 'POST',
+      body: JSON.stringify({ friendId }),
     }),
 
   joinGroup: (inviteCode: string) =>
@@ -291,16 +337,20 @@ export const api = {
     ),
 
   useItem: (id: string, amount: number, note?: string) =>
-    apiRequest<{ item: InventoryLot }>(
-      `/api/items/${encodeURIComponent(id)}/use`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ amount, note }),
-      },
-    ),
+    apiRequest<{
+      item: InventoryLot;
+      autoAddedShoppingItem?: ShoppingListItem | null;
+      triggeredPrediction?: NotificationItem | null;
+    }>(`/api/items/${encodeURIComponent(id)}/use`, {
+      method: 'POST',
+      body: JSON.stringify({ amount, note }),
+    }),
 
   updateItem: (id: string, payload: Partial<InventoryLot>) =>
-    apiRequest<{ item: InventoryLot }>(`/api/items/${encodeURIComponent(id)}`, {
+    apiRequest<{
+      item: InventoryLot;
+      autoAddedShoppingItem?: ShoppingListItem | null;
+    }>(`/api/items/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
@@ -318,6 +368,80 @@ export const api = {
         body: JSON.stringify({ visibility }),
       },
     ),
+
+  sendChatMessage: (text: string) =>
+    apiRequest<{ message: GroupChatMessage }>('/api/chat/messages', {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+
+  addShoppingItem: (payload: {
+    itemName: string;
+    quantity?: number;
+    unit?: string;
+    categoryKind?: CategoryKind;
+    note?: string;
+    visibility?: Visibility;
+    sourceItemId?: string | null;
+  }) =>
+    apiRequest<{ item: ShoppingListItem }>('/api/shopping-list', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateShoppingItem: (id: string, payload: Partial<ShoppingListItem>) =>
+    apiRequest<{ item: ShoppingListItem }>(
+      `/api/shopping-list/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteShoppingItem: (id: string) =>
+    apiRequest<{ deleted: boolean }>(
+      `/api/shopping-list/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  moveCheckedShoppingToInventory: (ids?: string[]) =>
+    apiRequest<{
+      addedItems: InventoryLot[];
+      movedIds: string[];
+      chatMessage: GroupChatMessage | null;
+    }>('/api/shopping-list/move-checked-to-inventory', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  dismissShoppingSuggestion: (suggestionKey: string, lastPurchasedAt: string) =>
+    apiRequest<{ dismissed: boolean }>('/api/shopping-list/suggestions/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ suggestionKey, lastPurchasedAt }),
+    }),
+
+  setPredictionAutoAddPermissions: (
+    rules: { suggestionKey: string; enabled: boolean }[],
+  ) =>
+    apiRequest<{ updatedCount: number; autoAddedItems: ShoppingListItem[] }>(
+      '/api/shopping-list/predictions/auto-add-permission',
+      {
+        method: 'POST',
+        body: JSON.stringify({ rules }),
+      },
+    ),
+
+  searchRecipes: (payload: {
+    ingredients?: string[];
+    cuisine?: RecipeCuisineCode;
+    keyword?: string;
+  }) =>
+    apiRequest<RecipeSearchResponse>('/api/recipes/search', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function formatQuantity(qty: number, unit: string): string {

@@ -25,7 +25,32 @@ export interface UserProfile {
   provider: AuthProvider;
   groupId: string | null;
   avatarColor: string;
+  friendCode: string;
+  friendIds: string[];
   isDemo?: boolean;
+}
+
+export interface FriendSummary {
+  id: string;
+  name: string;
+  email: string;
+  provider: AuthProvider;
+  avatarColor: string;
+  friendCode: string;
+  isDemo?: boolean;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUserId: string;
+  fromUserName: string;
+  fromUserEmail: string;
+  fromUserAvatarColor: string;
+  toUserId: string;
+  toUserName: string;
+  toUserEmail: string;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
 }
 
 export interface GroupMember {
@@ -46,6 +71,8 @@ export interface DefaultSharingSettings {
 export interface DefaultAlertSettings {
   foodExpiryDays: number;
   dailyMinQty: number;
+  autoAddLowStock?: boolean;
+  lowStockFoodQty?: number;
 }
 
 export interface FamilyGroup {
@@ -59,6 +86,146 @@ export interface FamilyGroup {
   defaultSharing: DefaultSharingSettings;
   defaultAlerts: DefaultAlertSettings;
   createdAt: string;
+}
+
+export type ChatMessageKind =
+  | 'text'
+  | 'inventory_add'
+  | 'inventory_use'
+  | 'shopping_update'
+  | 'system';
+
+export interface GroupChatMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatarColor: string;
+  kind: ChatMessageKind;
+  text: string;
+  metadata?: {
+    itemNames?: string[];
+    itemCount?: number;
+    delta?: number;
+    remainingAfter?: number;
+    unit?: string;
+    categoryKind?: CategoryKind;
+    storeName?: string;
+  };
+  createdAt: string;
+}
+
+export interface ShoppingListItem {
+  id: string;
+  groupId: string;
+  ownerId: string;
+  ownerName: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  categoryKind: CategoryKind;
+  note: string;
+  visibility: Visibility;
+  checked: boolean;
+  checkedByUserId: string | null;
+  checkedByUserName: string | null;
+  checkedAt: string | null;
+  sourceItemId: string | null;
+  autoAdded?: boolean;
+  autoAddedReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PurchaseHistoryEvent {
+  id: string;
+  groupId: string;
+  ownerId: string;
+  itemName: string;
+  normalizedKey: string;
+  quantity: number;
+  unit: string;
+  categoryKind: CategoryKind;
+  visibility: Visibility;
+  source: 'inventory' | 'shopping_checked' | 'seed';
+  shoppingItemId?: string;
+  purchasedAt: string; // YYYY-MM-DD
+}
+
+export type PurchaseCadenceType =
+  | 'multi_weekly'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
+  | 'irregular';
+
+export interface ShoppingSuggestion {
+  id: string;
+  suggestionKey: string;
+  normalizedKey: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  categoryKind: CategoryKind;
+  visibility: Visibility;
+  ownerId: string;
+  cadenceType: PurchaseCadenceType;
+  cadenceLabel: string;
+  purchaseCount: number;
+  purchasesPerWeek: number;
+  avgIntervalDays: number;
+  intervalStdDev: number;
+  intervals: number[];
+  purchaseDates: string[];
+  daysSinceLastPurchase: number;
+  estimatedDaysLeft: number | null;
+  currentStockQty: number;
+  stockUnit: string;
+  confidence: 'high' | 'medium' | 'low';
+  confidenceScore: number;
+  autoAddPermitted: boolean;
+  nextPredictedDate: string;
+  reason: string;
+  lastPurchasedAt: string;
+}
+
+export interface LearnedPurchasePattern {
+  id: string;
+  suggestionKey: string;
+  normalizedKey: string;
+  itemName: string;
+  quantity: number;
+  unit: string;
+  categoryKind: CategoryKind;
+  visibility: Visibility;
+  ownerId: string;
+  cadenceType: PurchaseCadenceType;
+  cadenceLabel: string;
+  purchaseCount: number;
+  purchasesPerWeek: number;
+  avgIntervalDays: number;
+  minIntervalDays: number;
+  maxIntervalDays: number;
+  intervalStdDev: number;
+  intervals: number[];
+  purchaseDates: string[];
+  daysSinceLastPurchase: number;
+  estimatedDaysLeft: number | null;
+  currentStockQty: number;
+  stockUnit: string;
+  nextPredictedDate: string;
+  cycleProgressPct: number;
+  confidence: 'high' | 'medium' | 'low';
+  confidenceScore: number;
+  confidenceBreakdown: {
+    sampleScore: number; // 0..45
+    consistencyScore: number; // 0..45
+    recencyScore: number; // 0..10
+  };
+  consistencyLabel: string;
+  status: 'due_soon' | 'in_list' | 'stocked';
+  autoAddPermitted: boolean;
+  lastPurchasedAt: string;
 }
 
 export interface CategoryDef {
@@ -145,7 +312,7 @@ export interface ReceiptRecord {
 
 export interface NotificationItem {
   id: string;
-  type: 'expiry' | 'low_stock';
+  type: 'expiry' | 'low_stock' | 'replenish_prediction';
   severity: 'urgent' | 'warning';
   itemId: string;
   itemName: string;
@@ -154,6 +321,9 @@ export interface NotificationItem {
   daysLeft?: number;
   remainingQuantity?: number;
   unit?: string;
+  cadenceLabel?: string;
+  autoAddedToShopping?: boolean;
+  categoryKind?: CategoryKind;
 }
 
 export interface SplitParticipant {
@@ -215,11 +385,19 @@ export interface SplitBillRecord {
 export interface AppStatePayload {
   user: UserProfile;
   group: FamilyGroup | null;
+  groups: FamilyGroup[];
+  friends: FriendSummary[];
+  incomingFriendRequests: FriendRequest[];
+  outgoingFriendRequests: FriendRequest[];
   categories: CategoryDef[];
   items: InventoryLot[];
   receipts: ReceiptRecord[];
   splitBills: SplitBillRecord[];
   notifications: NotificationItem[];
+  chatMessages: GroupChatMessage[];
+  shoppingList: ShoppingListItem[];
+  shoppingSuggestions: ShoppingSuggestion[];
+  learnedPatterns: LearnedPurchasePattern[];
   fxRates: Record<CurrencyCode, number>;
   syncedAt: string;
 }
@@ -293,3 +471,55 @@ export interface DatasetReceiptSample {
   fileName: string;
   mimeType: string;
 }
+
+export type RecipeCuisineCode =
+  | 'all'
+  | 'Japanese'
+  | 'Italian'
+  | 'French'
+  | 'Chinese'
+  | 'Thai'
+  | 'Indian'
+  | 'Mexican'
+  | 'Spanish'
+  | 'Vietnamese'
+  | 'Greek'
+  | 'American'
+  | 'British';
+
+export interface RecipeIngredientStatus {
+  raw: string;
+  displayName: string;
+  inStock: boolean;
+  matchedInventoryName: string | null;
+  isExpiringMatch: boolean;
+  isPantryStaple: boolean;
+}
+
+export interface RecipeResult {
+  id: string;
+  title: string;
+  description: string;
+  sourceName: 'クラシル' | 'TheMealDB';
+  sourceUrl: string;
+  imageUrl: string | null;
+  cuisineCode: Exclude<RecipeCuisineCode, 'all'> | 'Other';
+  cuisineLabel: string;
+  cookMinutes: number | null;
+  servings: string | null;
+  ingredients: RecipeIngredientStatus[];
+  steps: string[];
+  matchedInventoryCount: number;
+  expiringMatchedCount: number;
+  missingCoreCount: number;
+  matchedIngredientNames: string[];
+}
+
+export interface RecipeSearchResponse {
+  recipes: RecipeResult[];
+  searchedTermsJa: string[];
+  searchedTermsEn: string[];
+  sourcesUsed: string[];
+  cached: boolean;
+}
+

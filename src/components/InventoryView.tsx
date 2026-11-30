@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChefHat,
   ChevronRight,
   Clock,
   Edit3,
@@ -9,6 +10,7 @@ import {
   Lock,
   Minus,
   Search,
+  ShoppingCart,
   Trash2,
   Users,
   X,
@@ -37,6 +39,7 @@ interface InventoryViewProps {
   notifications: NotificationItem[];
   onRefresh: () => Promise<void>;
   onOpenScanner: () => void;
+  onOpenRecipes?: (preselectedNames?: string[]) => void;
 }
 
 function getDaysUntil(dateStr: string | null): number | null {
@@ -65,6 +68,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   notifications,
   onRefresh,
   onOpenScanner,
+  onOpenRecipes,
 }) => {
   const [displayMode, setDisplayMode] = useState<'simple' | 'detailed'>('simple');
   const [filterKind, setFilterKind] = useState<
@@ -81,7 +85,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [customUseNote, setCustomUseNote] = useState('');
   const [editingLot, setEditingLot] = useState<InventoryLot | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [shoppingAddedId, setShoppingAddedId] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [feedbackInfo, setFeedbackInfo] = useState<string | null>(null);
 
   // Detail modal state (stores live lot IDs so refreshes update modal in place)
   const [detailTarget, setDetailTarget] = useState<{
@@ -211,7 +217,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setFeedbackError(null);
     setBusyId(lot.id);
     try {
-      await api.useItem(lot.id, amount, note);
+      const res = await api.useItem(lot.id, amount, note);
+      if (res.autoAddedShoppingItem) {
+        setFeedbackInfo(
+          `「${res.autoAddedShoppingItem.itemName}」の在庫が少なくなったため、${
+            res.autoAddedShoppingItem.visibility === 'shared' ? '共有' : '自分用'
+          }の買い物リストへ自動追加しました。`,
+        );
+      } else if (res.triggeredPrediction) {
+        setFeedbackInfo(
+          `${res.triggeredPrediction.itemName}: ${res.triggeredPrediction.message}`,
+        );
+      }
       await onRefresh();
     } catch (err) {
       setFeedbackError(err instanceof Error ? err.message : '更新に失敗しました');
@@ -286,7 +303,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setFeedbackError(null);
     setBusyId(editingLot.id);
     try {
-      await api.updateItem(editingLot.id, {
+      const res = await api.updateItem(editingLot.id, {
         itemName: editingLot.itemName,
         categoryId: editingLot.categoryId,
         subcategory: editingLot.subcategory,
@@ -296,6 +313,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         visibility: editingLot.visibility,
         alertThreshold: editingLot.alertThreshold,
       });
+      if (res.autoAddedShoppingItem) {
+        setFeedbackInfo(
+          `「${res.autoAddedShoppingItem.itemName}」の在庫が少なくなったため、${
+            res.autoAddedShoppingItem.visibility === 'shared' ? '共有' : '自分用'
+          }の買い物リストへ自動追加しました。`,
+        );
+      }
       setEditingLot(null);
       await onRefresh();
     } catch (err) {
@@ -317,6 +341,29 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       await onRefresh();
     } catch (err) {
       setFeedbackError(err instanceof Error ? err.message : '削除に失敗しました');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddToShopping = async (lot: InventoryLot) => {
+    setFeedbackError(null);
+    setBusyId(lot.id);
+    try {
+      await api.addShoppingItem({
+        itemName: lot.itemName,
+        quantity: 1,
+        unit: lot.unit === 'g' || lot.unit === 'ml' ? '個' : lot.unit,
+        categoryKind: lot.categoryKind,
+        note: '在庫から補充リストへ追加',
+        visibility: lot.visibility === 'shared' && group ? 'shared' : 'personal',
+        sourceItemId: lot.id,
+      });
+      setShoppingAddedId(lot.id);
+      await onRefresh();
+      setTimeout(() => setShoppingAddedId(null), 2000);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '買い物リスト追加に失敗しました');
     } finally {
       setBusyId(null);
     }
@@ -471,7 +518,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   {lot.visibility === 'shared' ? (
                     <>
                       <Users className="w-3.5 h-3.5 text-teal-700" />
-                      <span>家族共有</span>
+                      <span>グループ共有</span>
                     </>
                   ) : (
                     <>
@@ -554,18 +601,38 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
           <div className="flex items-center gap-1 self-end sm:self-auto">
             {hideMeta ? (
-              <button
-                type="button"
-                onClick={() =>
-                  setDetailTarget({ title: lot.itemName, lotIds: [lot.id] })
-                }
-                className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-              >
-                <span>詳細</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={busyId === lot.id}
+                  onClick={() => handleAddToShopping(lot)}
+                  className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  <span>{shoppingAddedId === lot.id ? '追加済' : '買い物'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDetailTarget({ title: lot.itemName, lotIds: [lot.id] })
+                  }
+                  className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>詳細</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </>
             ) : (
               <>
+                <button
+                  type="button"
+                  disabled={busyId === lot.id}
+                  onClick={() => handleAddToShopping(lot)}
+                  className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ShoppingCart className="w-3.5 h-3.5" />
+                  <span>{shoppingAddedId === lot.id ? '追加済' : '買い物'}</span>
+                </button>
                 {lot.ownerId === user.id && (
                   <button
                     type="button"
@@ -753,6 +820,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenRecipes && (
+            <button
+              type="button"
+              onClick={() => {
+                const expNames = trackedItems
+                  .filter(
+                    (i) =>
+                      i.categoryKind === 'food' &&
+                      i.remainingQuantity > 0 &&
+                      alertItemIds.has(i.id),
+                  )
+                  .slice(0, 3)
+                  .map((i) => i.itemName);
+                onOpenRecipes(expNames.length > 0 ? expNames : undefined);
+              }}
+              className="min-h-[42px] px-3.5 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ChefHat className="w-4 h-4 text-teal-700" />
+              <span>期限間近からレシピを探す</span>
+            </button>
+          )}
           <div className="relative flex-1 min-w-[180px] md:w-56">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -801,6 +889,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           )}
         </div>
       </div>
+
+      {feedbackInfo && (
+        <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-sm text-teal-900 flex items-center justify-between gap-2">
+          <span>{feedbackInfo}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackInfo(null)}
+            aria-label="閉じる"
+            className="p-1 text-teal-700 hover:text-teal-950 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {feedbackError && (
         <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-800">
@@ -1157,7 +1259,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           : 'bg-white border-slate-200 text-slate-600'
                       }`}
                     >
-                      家族グループで共有
+                      グループで共有
                     </button>
                     <button
                       type="button"

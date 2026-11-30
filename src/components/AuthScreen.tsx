@@ -81,27 +81,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
       <div className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left: Overview & Instant Demo Family Accounts */}
+        {/* Left: Overview & Instant Demo Friend/Group Accounts */}
         <div className="lg:col-span-6 space-y-6">
           <div>
             <p className="text-sm font-medium text-teal-700">Kurashiko</p>
             <h1 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
-              冷蔵庫と日用品の「いまある量」を、家族みんなで把握。
+              冷蔵庫と日用品の「いまある量」を、フレンドや家族のグループで把握。
             </h1>
             <p className="mt-3 text-base text-slate-600 leading-relaxed">
-              レシート・請求書やバーコードを読み取るだけで購入品を自動分類し、期限・残数をリアルタイム同期します。
+              フレンド同士で「家族」「ルームシェア」などの共有グループを作成。材料を使う・購入して追加するとグループチャットへ自動通知され、個人用・共有の買い物リストも同期できます。
             </p>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Users className="w-4 h-4 text-teal-700" />
-              <span>サンプル家族アカウントですぐに試す（佐藤家）</span>
+              <span>サンプルアカウントですぐに試す</span>
             </div>
             <p className="text-sm text-slate-600">
-              2人の家族アカウントを切り替えて、在庫のリアルタイム同期や「共有 / 本人用」のプライバシー分離を確認できます。
+              アカウントを切り替えて、フレンド申請・グループ作成・チャット通知・買い物リスト（個人用 / グループ共有）をすぐ確認できます。
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-2.5">
               <button
                 type="button"
                 disabled={loading}
@@ -114,10 +114,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-slate-900 truncate">
-                      佐藤 健太
+                      佐藤 健太（コード: KENTA-101）
                     </div>
                     <div className="text-xs text-slate-500 truncate">
-                      Emailアカウント · 本人用在庫あり
+                      グループ「家族」· フレンド2人 · 個人用買い物リストあり
                     </div>
                   </div>
                 </div>
@@ -136,10 +136,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   </span>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-slate-900 truncate">
-                      佐藤 美咲
+                      佐藤 美咲（コード: MISAK-202）
                     </div>
                     <div className="text-xs text-slate-500 truncate">
-                      Google連携 · 家族グループ共有
+                      グループ「家族」· 受信フレンド申請1件あり
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => handleDemoLogin('user-ren')}
+                className="min-h-[56px] flex items-center justify-between gap-3 px-4 py-3 bg-slate-50 hover:bg-teal-50 border border-slate-200 hover:border-teal-300 rounded-xl text-left transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-full bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center shrink-0">
+                    蓮
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 truncate">
+                      高橋 蓮（コード: REN-303）
+                    </div>
+                    <div className="text-xs text-slate-500 truncate">
+                      フレンド（健太と友達）· グループ未参加の状態を確認
                     </div>
                   </div>
                 </div>
@@ -244,7 +266,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                     type="text"
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
-                    placeholder="例: 田中家"
+                    placeholder="例: 家族、ルームシェア"
                     className="w-full min-h-[44px] px-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
                   />
                 </div>
