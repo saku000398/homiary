@@ -1424,6 +1424,7 @@ export function sanitizeUser(user: StoredUser): UserProfile {
     avatarColor: user.avatarColor,
     friendCode: user.friendCode || '',
     friendIds: Array.isArray(user.friendIds) ? [...user.friendIds] : [],
+    preferredLanguage: user.preferredLanguage,
     isDemo: user.isDemo,
   };
 }

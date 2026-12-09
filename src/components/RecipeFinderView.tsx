@@ -13,7 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getMessages } from '../i18n';
 import type {
+  AppLanguage,
   FamilyGroup,
   InventoryLot,
   NotificationItem,
@@ -24,6 +26,7 @@ import type {
 } from '../types';
 
 interface RecipeFinderViewProps {
+  appLanguage?: AppLanguage;
   group: FamilyGroup | null;
   items: InventoryLot[];
   notifications: NotificationItem[];
@@ -32,21 +35,75 @@ interface RecipeFinderViewProps {
   onOpenShopping?: () => void;
 }
 
-const CUISINE_FILTERS: { code: RecipeCuisineCode; label: string }[] = [
-  { code: 'all', label: 'すべて（日本＋世界）' },
-  { code: 'Japanese', label: '日本（クラシル）' },
-  { code: 'Italian', label: 'イタリア' },
-  { code: 'French', label: 'フランス' },
-  { code: 'Chinese', label: '中華' },
-  { code: 'Thai', label: 'タイ' },
-  { code: 'Indian', label: 'インド' },
-  { code: 'Mexican', label: 'メキシコ' },
-  { code: 'Spanish', label: 'スペイン' },
-  { code: 'Vietnamese', label: 'ベトナム' },
-  { code: 'Greek', label: 'ギリシャ' },
-  { code: 'American', label: 'アメリカ' },
-  { code: 'British', label: 'イギリス' },
-];
+const CUISINE_FILTERS_BY_LANG: Record<
+  AppLanguage,
+  { code: RecipeCuisineCode; label: string }[]
+> = {
+  ja: [
+    { code: 'all', label: 'すべて（日本＋世界）' },
+    { code: 'Japanese', label: '日本料理' },
+    { code: 'Korean', label: '韓国料理' },
+    { code: 'Italian', label: 'イタリア' },
+    { code: 'French', label: 'フランス' },
+    { code: 'Chinese', label: '中華' },
+    { code: 'Thai', label: 'タイ' },
+    { code: 'Indian', label: 'インド' },
+    { code: 'Mexican', label: 'メキシコ' },
+    { code: 'Spanish', label: 'スペイン' },
+    { code: 'Vietnamese', label: 'ベトナム' },
+    { code: 'Greek', label: 'ギリシャ' },
+    { code: 'American', label: 'アメリカ' },
+    { code: 'British', label: 'イギリス' },
+  ],
+  en: [
+    { code: 'all', label: 'All (Japan + World)' },
+    { code: 'Japanese', label: 'Japanese' },
+    { code: 'Korean', label: 'Korean' },
+    { code: 'Italian', label: 'Italian' },
+    { code: 'French', label: 'French' },
+    { code: 'Chinese', label: 'Chinese' },
+    { code: 'Thai', label: 'Thai' },
+    { code: 'Indian', label: 'Indian' },
+    { code: 'Mexican', label: 'Mexican' },
+    { code: 'Spanish', label: 'Spanish' },
+    { code: 'Vietnamese', label: 'Vietnamese' },
+    { code: 'Greek', label: 'Greek' },
+    { code: 'American', label: 'American' },
+    { code: 'British', label: 'British' },
+  ],
+  zh: [
+    { code: 'all', label: '全部（日本＋世界）' },
+    { code: 'Japanese', label: '日本料理' },
+    { code: 'Korean', label: '韩国料理' },
+    { code: 'Italian', label: '意大利菜' },
+    { code: 'French', label: '法国菜' },
+    { code: 'Chinese', label: '中华料理' },
+    { code: 'Thai', label: '泰国菜' },
+    { code: 'Indian', label: '印度菜' },
+    { code: 'Mexican', label: '墨西哥菜' },
+    { code: 'Spanish', label: '西班牙菜' },
+    { code: 'Vietnamese', label: '越南菜' },
+    { code: 'Greek', label: '希腊菜' },
+    { code: 'American', label: '美国菜' },
+    { code: 'British', label: '英国菜' },
+  ],
+  ko: [
+    { code: 'all', label: '전체 (일본+세계)' },
+    { code: 'Japanese', label: '일본 요리' },
+    { code: 'Korean', label: '한국 요리' },
+    { code: 'Italian', label: '이탈리아' },
+    { code: 'French', label: '프랑스' },
+    { code: 'Chinese', label: '중화' },
+    { code: 'Thai', label: '태국' },
+    { code: 'Indian', label: '인도' },
+    { code: 'Mexican', label: '멕시코' },
+    { code: 'Spanish', label: '스페인' },
+    { code: 'Vietnamese', label: '베트남' },
+    { code: 'Greek', label: '그리스' },
+    { code: 'American', label: '미국' },
+    { code: 'British', label: '영국' },
+  ],
+};
 
 function getDaysUntil(dateStr: string | null): number | null {
   if (!dateStr) return null;
@@ -57,6 +114,7 @@ function getDaysUntil(dateStr: string | null): number | null {
 }
 
 export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
+  appLanguage: propLanguage,
   group,
   items,
   notifications,
@@ -64,6 +122,8 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
   onRefresh,
   onOpenShopping,
 }) => {
+  const appLanguage: AppLanguage = propLanguage || group?.language || 'ja';
+  const t = getMessages(appLanguage);
   const activeFoodLots = useMemo(() => {
     const expiringIdSet = new Set(
       notifications
@@ -144,8 +204,16 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
   const [addingKey, setAddingKey] = useState<string | null>(null);
   const [addedIngredients, setAddedIngredients] = useState<Record<string, boolean>>({});
 
+  const cuisineFilters =
+    CUISINE_FILTERS_BY_LANG[appLanguage] || CUISINE_FILTERS_BY_LANG.ja;
+
   const runSearch = useCallback(
-    async (nextCuisine: RecipeCuisineCode, nextIngredients: string[], nextKeyword: string) => {
+    async (
+      nextCuisine: RecipeCuisineCode,
+      nextIngredients: string[],
+      nextKeyword: string,
+      nextLang: AppLanguage,
+    ) => {
       setLoading(true);
       setErrorMsg(null);
       setHasSearched(true);
@@ -154,6 +222,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
           ingredients: nextIngredients,
           cuisine: nextCuisine,
           keyword: nextKeyword.trim() || undefined,
+          targetLanguage: nextLang,
         });
         setRecipes(res.recipes);
         setSourcesUsed(res.sourcesUsed);
@@ -168,7 +237,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
     [],
   );
 
-  // Run initial search cleanly when mounted
+  // Run initial search and re-translate automatically when app display language changes
   useEffect(() => {
     if (activeFoodLots.length > 0 && !hasSearched) {
       const initIng =
@@ -176,10 +245,12 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
           ? selectedIngredients
           : activeFoodLots.slice(0, 2).map((i) => i.itemName);
       setSelectedIngredients(initIng);
-      runSearch(cuisine, initIng, keyword);
+      runSearch(cuisine, initIng, keyword, appLanguage);
+    } else if (hasSearched) {
+      runSearch(cuisine, selectedIngredients, keyword, appLanguage);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFoodLots.length]);
+  }, [activeFoodLots.length, appLanguage]);
 
   const toggleIngredient = (name: string) => {
     setSelectedIngredients((prev) => {
@@ -195,12 +266,12 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
 
   const handleCuisineChange = (next: RecipeCuisineCode) => {
     setCuisine(next);
-    runSearch(next, selectedIngredients, keyword);
+    runSearch(next, selectedIngredients, keyword, appLanguage);
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runSearch(cuisine, selectedIngredients, keyword);
+    runSearch(cuisine, selectedIngredients, keyword, appLanguage);
   };
 
   const handleAddSingleIngredient = async (
@@ -282,10 +353,10 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900">
-            使い切りレシピ検索（日本・世界各国）
+            {t.recipesTitle}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            期限が近い冷蔵庫の食材をもとに、クラシル（日本料理）や世界各国の公開レシピを実検索し、家にある材料・足りない材料を照合します。
+            {t.recipesSubtitle} ({appLanguage.toUpperCase()})
           </p>
         </div>
         {onOpenShopping && (
@@ -295,7 +366,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
             className="min-h-[40px] px-3.5 py-2 bg-white border border-slate-200 hover:border-teal-600 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
           >
             <ShoppingCart className="w-3.5 h-3.5 text-teal-700" />
-            <span>買い物リストを見る</span>
+            <span>{t.recipesOpenShoppingBtn}</span>
           </button>
         )}
       </div>
@@ -308,7 +379,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700">
-              1. 使い切りたい冷蔵庫の食材を選択（最大4つ · 期限が近い順）
+              {t.recipesStep1Title}
             </span>
             {activeFoodLots.length > 0 && (
               <button
@@ -323,18 +394,18 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                       ? topExp
                       : activeFoodLots.slice(0, 2).map((i) => i.itemName);
                   setSelectedIngredients(next);
-                  runSearch(cuisine, next, keyword);
+                  runSearch(cuisine, next, keyword, appLanguage);
                 }}
                 className="text-xs font-medium text-teal-700 hover:text-teal-900 cursor-pointer"
               >
-                期限間近の食材を自動選択
+                {t.recipesAutoPickExpiring}
               </button>
             )}
           </div>
 
           {activeFoodLots.length === 0 ? (
             <p className="text-xs text-slate-500">
-              冷蔵庫に追跡中の食材がありません。下のキーワード欄に材料名を入力してレシピを検索できます。
+              {t.recipesNoFridgeItems}
             </p>
           ) : (
             <div className="flex flex-wrap gap-2">
@@ -344,10 +415,10 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                   lot.soonestDays === null
                     ? ''
                     : lot.soonestDays < 0
-                      ? '期限切れ'
+                      ? t.recipesExpiredTag
                       : lot.soonestDays === 0
-                        ? '今日まで'
-                        : `残${lot.soonestDays}日`;
+                        ? t.recipesDueTodayTag
+                        : `${t.recipesDaysLeftPrefix}${lot.soonestDays}${t.recipesDaysLeftSuffix}`;
 
                 return (
                   <button
@@ -388,10 +459,10 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
         <div className="space-y-2 pt-3 border-t border-slate-100">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
             <Globe className="w-3.5 h-3.5 text-teal-700" />
-            <span>2. 料理の国・ジャンル</span>
+            <span>{t.recipesStep2Title}</span>
           </div>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {CUISINE_FILTERS.map((c) => (
+            {cuisineFilters.map((c) => (
               <button
                 key={c.code}
                 type="button"
@@ -416,7 +487,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
               type="text"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="追加キーワード（例: 時短、スープ、炒め物、パスタ）"
+              placeholder={t.recipesKeywordPlaceholder}
               className="w-full min-h-[44px] pl-9 pr-3 py-2 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
@@ -426,7 +497,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
             className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Search className="w-4 h-4" />
-            <span>{loading ? 'レシピを検索中...' : 'レシピを探す'}</span>
+            <span>{loading ? t.recipesSearchingBtn : t.recipesSearchBtn}</span>
           </button>
         </div>
       </form>
@@ -455,11 +526,14 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
       {!loading && recipes.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 tabular-nums">
           <span>
-            {recipes.length}件のレシピが見つかりました
-            {sourcesUsed.length > 0 ? ` · 取得元: ${sourcesUsed.join(' / ')}` : ''}
+            {recipes.length}
+            {t.recipesFoundCountSuffix}
+            {sourcesUsed.length > 0
+              ? ` · ${t.recipesSourcesPrefix}: ${sourcesUsed.join(' / ')}`
+              : ''}
           </span>
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-500">不足分の追加先:</span>
+            <span className="text-slate-500">{t.recipesMissingTargetLabel}:</span>
             <button
               type="button"
               disabled={!group}
@@ -471,7 +545,11 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
               }`}
             >
               <Users className="w-3 h-3" />
-              <span>{group ? `${group.name}共有` : '共有'}</span>
+              <span>
+                {group
+                  ? `${group.name} ${t.scopeSharedSuffix}`
+                  : t.scopeSharedSuffix}
+              </span>
             </button>
             <button
               type="button"
@@ -483,7 +561,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
               }`}
             >
               <Lock className="w-3 h-3" />
-              <span>自分用</span>
+              <span>{t.scopePersonal}</span>
             </button>
           </div>
         </div>
@@ -514,10 +592,10 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
           <ChefHat className="w-8 h-8 text-slate-300 mx-auto" />
           <p className="text-base font-medium text-slate-800">
-            条件に一致するレシピが見つかりませんでした
+            {t.recipesEmptyTitle}
           </p>
           <p className="text-sm text-slate-500">
-            食材の選択を1つに絞るか、「すべて（日本＋世界）」に切り替えて再検索してみてください。
+            {t.recipesEmptyHint}
           </p>
         </div>
       )}
@@ -573,7 +651,11 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1">
                           <Clock className="w-3 h-3" />
-                          <span>約{recipe.cookMinutes}分</span>
+                          <span>
+                            {t.recipesCookTimePrefix}
+                            {recipe.cookMinutes}
+                            {t.recipesCookTimeSuffix}
+                          </span>
                         </span>
                       </>
                     )}
@@ -593,31 +675,33 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                   <div className="space-y-1 text-xs tabular-nums">
                     {recipe.matchedInventoryCount > 0 ? (
                       <div className="text-emerald-700 font-medium">
-                        在庫で使える ({recipe.matchedInventoryCount}品
+                        {t.recipesInStockCanUse} ({recipe.matchedInventoryCount}
                         {recipe.expiringMatchedCount > 0
-                          ? ` · うち期限間近 ${recipe.expiringMatchedCount}品`
+                          ? ` · ${t.recipesExpiringMatchLabel} ${recipe.expiringMatchedCount}`
                           : ''}
-                        ): {recipe.matchedIngredientNames.slice(0, 3).join('、')}
-                        {recipe.matchedIngredientNames.length > 3 ? ' 他' : ''}
+                        ): {recipe.matchedIngredientNames.slice(0, 3).join(', ')}
+                        {recipe.matchedIngredientNames.length > 3
+                          ? ` ${t.recipesEtcSuffix}`
+                          : ''}
                       </div>
                     ) : (
                       <div className="text-slate-500">
-                        選択国の人気メニュー（基本調味料・買い足しで作れます）
+                        {t.recipesPopularMenuHint}
                       </div>
                     )}
 
                     {missingCore.length > 0 ? (
                       <div className="text-slate-600 line-clamp-2">
-                        不足食材 ({missingCore.length}品):{' '}
+                        {t.recipesMissingTitle} ({missingCore.length}):{' '}
                         {missingCore
                           .slice(0, 3)
                           .map((m) => m.displayName)
-                          .join('、')}
-                        {missingCore.length > 3 ? ' 他' : ''}
+                          .join(', ')}
+                        {missingCore.length > 3 ? ` ${t.recipesEtcSuffix}` : ''}
                       </div>
                     ) : (
                       <div className="text-teal-700 font-medium">
-                        主な材料が冷蔵庫に揃っています
+                        {t.recipesAllInStock}
                       </div>
                     )}
                   </div>
@@ -629,7 +713,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                       onClick={() => setSelectedRecipe(recipe)}
                       className="min-h-[40px] flex-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
                     >
-                      作り方・材料を見る
+                      {t.recipesViewDetailsBtn}
                     </button>
 
                     {missingCore.length > 0 && (
@@ -640,7 +724,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                         className="min-h-[40px] px-3 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>不足追加</span>
+                        <span>{t.recipesAddMissingBtn}</span>
                       </button>
                     )}
                   </div>
@@ -672,7 +756,11 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                   {selectedRecipe.cookMinutes && (
                     <>
                       <span>·</span>
-                      <span>約{selectedRecipe.cookMinutes}分</span>
+                      <span>
+                        {t.recipesCookTimePrefix}
+                        {selectedRecipe.cookMinutes}
+                        {t.recipesCookTimeSuffix}
+                      </span>
                     </>
                   )}
                   {selectedRecipe.servings && (
@@ -685,11 +773,17 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                 <h3 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
                   {selectedRecipe.title}
                 </h3>
+                {selectedRecipe.originalTitle &&
+                  selectedRecipe.originalTitle !== selectedRecipe.title && (
+                    <div className="text-xs text-slate-500 mt-0.5">
+                      {t.recipesOriginalTitlePrefix}: {selectedRecipe.originalTitle}
+                    </div>
+                  )}
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedRecipe(null)}
-                aria-label="閉じる"
+                aria-label={t.closeLabel}
                 className="min-h-[40px] min-w-[40px] p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -719,7 +813,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-bold text-slate-900">
-                    材料と冷蔵庫の照合 ({selectedRecipe.ingredients.length}品)
+                    {t.recipesIngredientsSectionTitle} ({selectedRecipe.ingredients.length})
                   </h4>
                   {selectedRecipe.ingredients.some(
                     (i) => !i.inStock && !i.isPantryStaple,
@@ -731,7 +825,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                       className="min-h-[36px] px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>足りない材料をまとめて追加</span>
+                      <span>{t.recipesAddAllMissingBtn}</span>
                     </button>
                   )}
                 </div>
@@ -752,14 +846,14 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                           </div>
                           {ing.inStock ? (
                             <div className="text-emerald-700">
-                              在庫あり: {ing.matchedInventoryName}
-                              {ing.isExpiringMatch ? '（期限間近）' : ''}
+                              {t.recipesInStockPrefix}: {ing.matchedInventoryName}
+                              {ing.isExpiringMatch ? t.recipesExpiringParen : ''}
                             </div>
                           ) : ing.isPantryStaple ? (
-                            <div className="text-slate-400">常備調味料</div>
+                            <div className="text-slate-400">{t.recipesPantryStaple}</div>
                           ) : (
                             <div className="text-amber-700">
-                              在庫なし · 買い物候補（{ing.displayName}）
+                              {t.recipesOutOfStockPrefix} ({ing.displayName})
                             </div>
                           )}
                         </div>
@@ -780,12 +874,12 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                             {alreadyAdded ? (
                               <>
                                 <Check className="w-3.5 h-3.5" />
-                                <span>追加済み</span>
+                                <span>{t.recipesAddedSingleBtn}</span>
                               </>
                             ) : (
                               <>
                                 <Plus className="w-3.5 h-3.5" />
-                                <span>リスト追加</span>
+                                <span>{t.recipesAddSingleBtn}</span>
                               </>
                             )}
                           </button>
@@ -799,7 +893,7 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
               {/* Steps */}
               {selectedRecipe.steps.length > 0 && (
                 <div className="space-y-2.5">
-                  <h4 className="text-sm font-bold text-slate-900">作り方</h4>
+                  <h4 className="text-sm font-bold text-slate-900">{t.recipesStepsTitle}</h4>
                   <ol className="space-y-2.5">
                     {selectedRecipe.steps.map((step, idx) => (
                       <li
@@ -826,14 +920,17 @@ export const RecipeFinderView: React.FC<RecipeFinderViewProps> = ({
                 className="min-h-[40px] px-4 py-2 bg-white border border-slate-300 hover:border-slate-500 text-slate-800 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>{selectedRecipe.sourceName} で元のレシピを見る</span>
+                <span>
+                  {selectedRecipe.sourceName}
+                  {t.recipesViewSourceSuffix}
+                </span>
               </a>
               <button
                 type="button"
                 onClick={() => setSelectedRecipe(null)}
                 className="min-h-[40px] px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-xl cursor-pointer"
               >
-                閉じる
+                {t.closeLabel}
               </button>
             </div>
           </div>

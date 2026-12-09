@@ -27,6 +27,47 @@ import type {
 } from './types';
 
 let memoryAuthToken: string | null = null;
+const APP_LANGUAGE_STORAGE_KEY = 'kurashiko_app_language';
+const VALID_APP_LANGUAGES = new Set<AppLanguage>(['ja', 'en', 'zh', 'ko']);
+
+export function getStoredAppLanguage(): AppLanguage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(APP_LANGUAGE_STORAGE_KEY) as AppLanguage | null;
+    return val && VALID_APP_LANGUAGES.has(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAppLanguage(lang: AppLanguage): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(APP_LANGUAGE_STORAGE_KEY, lang);
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+const DEMO_SAMPLES_STORAGE_KEY = 'kurashiko_show_demo_samples';
+
+export function getShowDemoSamples(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(DEMO_SAMPLES_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setShowDemoSamples(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DEMO_SAMPLES_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function setAuthToken(token: string | null): void {
   memoryAuthToken = token;
@@ -129,6 +170,12 @@ export const api = {
     }),
 
   getState: () => apiRequest<AppStatePayload>('/api/state'),
+
+  updateUserLanguage: (language: AppLanguage) =>
+    apiRequest<{ user: UserProfile; language: AppLanguage }>('/api/user/language', {
+      method: 'PATCH',
+      body: JSON.stringify({ language }),
+    }),
 
   sendFriendRequest: (target: string) =>
     apiRequest<{
@@ -383,11 +430,26 @@ export const api = {
     note?: string;
     visibility?: Visibility;
     sourceItemId?: string | null;
+    clientOffline?: boolean;
+    estimatedUnitPrice?: number | null;
   }) =>
     apiRequest<{ item: ShoppingListItem }>('/api/shopping-list', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  estimateShoppingPrices: (payload?: {
+    ids?: string[];
+    forceRefresh?: boolean;
+    clientOffline?: boolean;
+  }) =>
+    apiRequest<{ updatedItems: ShoppingListItem[] }>(
+      '/api/shopping-list/estimate-prices',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      },
+    ),
 
   updateShoppingItem: (id: string, payload: Partial<ShoppingListItem>) =>
     apiRequest<{ item: ShoppingListItem }>(
@@ -437,6 +499,7 @@ export const api = {
     ingredients?: string[];
     cuisine?: RecipeCuisineCode;
     keyword?: string;
+    targetLanguage?: AppLanguage;
   }) =>
     apiRequest<RecipeSearchResponse>('/api/recipes/search', {
       method: 'POST',

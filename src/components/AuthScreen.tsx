@@ -1,13 +1,21 @@
 import React, { useState } from 'react';
-import { ArrowRight, KeyRound, Mail, Users } from 'lucide-react';
+import { ArrowRight, Globe, KeyRound, Mail, Users } from 'lucide-react';
 import { api, setAuthToken } from '../api';
-import type { UserProfile } from '../types';
+import { getMessages, LANGUAGE_LABELS } from '../i18n';
+import type { AppLanguage, UserProfile } from '../types';
 
 interface AuthScreenProps {
+  appLanguage: AppLanguage;
+  onChangeLanguage: (lang: AppLanguage) => void;
   onAuthenticated: (user: UserProfile) => void;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  appLanguage,
+  onChangeLanguage,
+  onAuthenticated,
+}) => {
+  const t = getMessages(appLanguage);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -79,28 +87,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-8 px-4 sm:px-6 lg:px-8">
+      {/* Top Language Bar */}
+      <div className="max-w-5xl w-full mx-auto mb-6 flex items-center justify-between gap-3">
+        <span className="text-lg font-bold tracking-tight text-slate-900">
+          Kurashiko
+        </span>
+        <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1">
+          <Globe className="w-4 h-4 text-teal-700 shrink-0" />
+          <label htmlFor="auth-language-select" className="sr-only">
+            {t.languageLabel}
+          </label>
+          <select
+            id="auth-language-select"
+            value={appLanguage}
+            onChange={(e) => onChangeLanguage(e.target.value as AppLanguage)}
+            className="min-h-[34px] bg-transparent text-xs font-medium text-slate-800 focus:outline-none cursor-pointer"
+          >
+            {(Object.keys(LANGUAGE_LABELS) as AppLanguage[]).map((lang) => (
+              <option key={lang} value={lang}>
+                {LANGUAGE_LABELS[lang]}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
       <div className="max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left: Overview & Instant Demo Friend/Group Accounts */}
         <div className="lg:col-span-6 space-y-6">
           <div>
-            <p className="text-sm font-medium text-teal-700">Kurashiko</p>
-            <h1 className="mt-2 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
-              冷蔵庫と日用品の「いまある量」を、フレンドや家族のグループで把握。
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 text-balance">
+              {t.authHeroTitle}
             </h1>
             <p className="mt-3 text-base text-slate-600 leading-relaxed">
-              フレンド同士で「家族」「ルームシェア」などの共有グループを作成。材料を使う・購入して追加するとグループチャットへ自動通知され、個人用・共有の買い物リストも同期できます。
+              {t.authHeroDesc}
             </p>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Users className="w-4 h-4 text-teal-700" />
-              <span>サンプルアカウントですぐに試す</span>
+              <span>{t.authDemoTitle}</span>
             </div>
-            <p className="text-sm text-slate-600">
-              アカウントを切り替えて、フレンド申請・グループ作成・チャット通知・買い物リスト（個人用 / グループ共有）をすぐ確認できます。
-            </p>
+            <p className="text-sm text-slate-600">{t.authDemoDesc}</p>
             <div className="grid grid-cols-1 gap-2.5">
               <button
                 type="button"
@@ -186,7 +216,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              ログイン
+              {t.authTabLogin}
             </button>
             <button
               type="button"
@@ -200,7 +230,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              新規登録
+              {t.authTabRegister}
             </button>
           </div>
 
@@ -214,7 +244,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             {mode === 'register' && (
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">
-                  お名前
+                  {t.authNameLabel}
                 </label>
                 <input
                   type="text"
@@ -229,7 +259,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                メールアドレス
+                {t.authEmailLabel}
               </label>
               <input
                 type="email"
@@ -243,7 +273,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                パスワード（6文字以上）
+                {t.authPasswordLabel}
               </label>
               <input
                 type="password"
@@ -260,7 +290,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    新しいグループ名（任意）
+                    {t.authGroupNameLabel}
                   </label>
                   <input
                     type="text"
@@ -272,7 +302,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    招待コードで参加（任意）
+                    {t.authInviteCodeLabel}
                   </label>
                   <input
                     type="text"
@@ -291,7 +321,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               className="w-full min-h-[48px] px-4 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <Mail className="w-4 h-4" />
-              <span>{mode === 'login' ? 'メールアドレスでログイン' : 'アカウントを作成'}</span>
+              <span>{mode === 'login' ? t.authSubmitLogin : t.authSubmitRegister}</span>
             </button>
           </form>
 
@@ -300,7 +330,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <div className="w-full border-t border-slate-200" />
             </div>
             <div className="relative flex justify-center text-xs">
-              <span className="px-3 bg-white text-slate-500">または外部アカウントで続行</span>
+              <span className="px-3 bg-white text-slate-500">{t.authOrExternal}</span>
             </div>
           </div>
 
@@ -315,7 +345,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               className="min-h-[44px] px-4 py-2.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-sm font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <KeyRound className="w-4 h-4 text-slate-600" />
-              <span>Google で続ける</span>
+              <span>{t.authContinueGoogle}</span>
             </button>
 
             <button
@@ -328,7 +358,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               className="min-h-[44px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <KeyRound className="w-4 h-4" />
-              <span>Apple で続ける</span>
+              <span>{t.authContinueApple}</span>
             </button>
           </div>
         </div>

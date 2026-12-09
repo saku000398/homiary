@@ -9,6 +9,10 @@ import type {
 import { roundMoneyForCurrency } from './fx';
 import type { ExtractedReceiptResult, UploadedDocPart } from './gemini';
 import {
+  prepareExpirationImage,
+  prepareReceiptImageVariants,
+} from './imagePreprocess';
+import {
   clusterBoxesToLines,
   extractExpirationDateFromText,
   parseReceiptLinesMultilingual,
@@ -83,6 +87,70 @@ export interface LocalRawOcrOutput {
   engineUsed: 'local-tesseract' | 'local-pdf';
 }
 
+function extractLinesFromRecognizeData(data: {
+  text?: string;
+  blocks?:
+    | {
+        paragraphs?: {
+          lines?: {
+            text?: string;
+            bbox: { x0: number; y0: number; x1: number; y1: number };
+          }[];
+        }[];
+      }[]
+    | null;
+}): string[] {
+  const boxes: TextBox[] = [];
+  for (const block of data.blocks || []) {
+    for (const para of block.paragraphs || []) {
+      for (const line of para.lines || []) {
+        const txt = (line.text || '').replace(/\r?\n/g, ' ').trim();
+        if (!txt) continue;
+        const { x0, y0, x1, y1 } = line.bbox;
+        void x1;
+        boxes.push({
+          text: txt,
+          x: x0,
+          y: (y0 + y1) / 2,
+          h: Math.max(8, y1 - y0),
+        });
+      }
+    }
+  }
+
+  let lines = clusterBoxesToLines(boxes);
+  if (lines.length === 0 && data.text) {
+    lines = data.text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+  }
+  return lines;
+}
+
+async function runSingleTesseractPass(
+  tessLang: string,
+  imgBuffer: Buffer,
+  psm: PSM,
+): Promise<LocalRawOcrOutput> {
+  const result = await enqueueWorkerJob(tessLang, async (worker) => {
+    await worker.setParameters({
+      tessedit_pageseg_mode: psm,
+      preserve_interword_spaces: '1',
+    });
+    return worker.recognize(imgBuffer, {}, { text: true, blocks: true });
+  });
+
+  const lines = extractLinesFromRecognizeData(result.data);
+  const conf = lines.length === 0 ? 0 : Number(result.data.confidence) || 0;
+  return {
+    lines,
+    rawText: lines.join('\n') || result.data.text || '',
+    confidence: conf,
+    engineUsed: 'local-tesseract',
+  };
+}
+
 async function extractLinesFromPdfBuffer(
   buffer: Buffer,
 ): Promise<LocalRawOcrOutput> {
@@ -142,46 +210,55 @@ export async function recognizeDocumentLocally(
   }
 
   const tessLang = mapOcrLanguage(ocrLang);
-  const result = await enqueueWorkerJob(tessLang, async (worker) => {
-    return worker.recognize(
-      buffer,
-      { rotateAuto: true },
-      { text: true, blocks: true },
-    );
-  });
+  const { primary, fallback } = await prepareReceiptImageVariants(buffer);
 
-  const boxes: TextBox[] = [];
-  for (const block of result.data.blocks || []) {
-    for (const para of block.paragraphs || []) {
-      for (const line of para.lines || []) {
-        const txt = (line.text || '').replace(/\r?\n/g, ' ').trim();
-        if (!txt) continue;
-        const { x0, y0, x1, y1 } = line.bbox;
-        void x1;
-        boxes.push({
-          text: txt,
-          x: x0,
-          y: (y0 + y1) / 2,
-          h: Math.max(8, y1 - y0),
-        });
-      }
+  // Pass 1: Adaptive preprocessed image with PSM.AUTO (no unreliable rotateAuto OSD)
+  const pass1 = await runSingleTesseractPass(tessLang, primary, PSM.AUTO);
+  if (pass1.lines.length >= 6 && pass1.confidence >= 60) {
+    return pass1;
+  }
+
+  // Pass 2: PSM.SINGLE_BLOCK on primary (recovers receipts where AUTO skips bordered blocks)
+  const pass2 = await runSingleTesseractPass(
+    tessLang,
+    primary,
+    PSM.SINGLE_BLOCK,
+  );
+
+  let best = scoreRawPass(pass2) > scoreRawPass(pass1) ? pass2 : pass1;
+
+  // Pass 3: Contrast-boosted variant if still weak
+  if (best.lines.length < 5 || best.confidence < 54) {
+    const pass3 = await runSingleTesseractPass(
+      tessLang,
+      fallback,
+      PSM.SINGLE_BLOCK,
+    );
+    if (scoreRawPass(pass3) > scoreRawPass(best)) {
+      best = pass3;
     }
   }
 
-  let lines = clusterBoxesToLines(boxes);
-  if (lines.length === 0 && result.data.text) {
-    lines = result.data.text
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-  }
+  return best;
+}
 
-  return {
-    lines,
-    rawText: lines.join('\n') || result.data.text || '',
-    confidence: Number(result.data.confidence) || 0,
-    engineUsed: 'local-tesseract',
-  };
+function scoreRawPass(pass: LocalRawOcrOutput): number {
+  return pass.lines.length * 4 + pass.confidence;
+}
+
+function scoreParsedReceipt(
+  parsed: ExtractedReceiptResult,
+  raw: LocalRawOcrOutput,
+): number {
+  const validItems = parsed.items.length;
+  const sumItems = parsed.items.reduce((s, it) => s + it.totalPrice, 0);
+  const totalMatchBonus =
+    parsed.totalAmount > 0 &&
+    validItems > 0 &&
+    Math.abs(sumItems - parsed.totalAmount) / parsed.totalAmount <= 0.15
+      ? 25
+      : 0;
+  return validItems * 22 + raw.confidence * 0.7 + totalMatchBonus;
 }
 
 export async function extractReceiptBatchLocally(
@@ -200,17 +277,80 @@ export async function extractReceiptBatchLocally(
     raw: LocalRawOcrOutput;
   }[] = [];
 
+  const tessLang = mapOcrLanguage(ocrLang);
+
   for (const file of files) {
-    const raw = await recognizeDocumentLocally(file, ocrLang);
-    const parsed = parseReceiptLinesMultilingual(raw.lines, categories, {
-      confidenceScore: raw.confidence,
-    });
-    if (file.mimeType === 'application/pdf' && raw.lines.length === 0) {
-      parsed.warnings.push(
-        `PDF「${file.fileName}」に埋め込みテキストが見つかりません（画像スキャンPDFの場合は画像としてアップロードするか「ローカル＋AI補助」をご利用ください）。`,
-      );
+    if (file.mimeType === 'application/pdf') {
+      const raw = await recognizeDocumentLocally(file, ocrLang);
+      const parsed = parseReceiptLinesMultilingual(raw.lines, categories, {
+        confidenceScore: raw.confidence,
+      });
+      if (raw.lines.length === 0) {
+        parsed.warnings.push(
+          `PDF「${file.fileName}」に埋め込みテキストが見つかりません（画像スキャンPDFの場合は画像としてアップロードするか「ローカル＋AI補助」をご利用ください）。`,
+        );
+      }
+      perFileResults.push({ parsed, raw });
+      continue;
     }
-    perFileResults.push({ parsed, raw });
+
+    const buffer = decodeBase64ToBuffer(file.base64Data);
+    const { primary, fallback } = await prepareReceiptImageVariants(buffer);
+
+    const pass1Raw = await runSingleTesseractPass(tessLang, primary, PSM.AUTO);
+    const pass1Parsed = parseReceiptLinesMultilingual(pass1Raw.lines, categories, {
+      confidenceScore: pass1Raw.confidence,
+    });
+
+    let bestRaw = pass1Raw;
+    let bestParsed = pass1Parsed;
+
+    // Run PSM.SINGLE_BLOCK pass if Pass 1 missed items or had moderate/low confidence
+    if (
+      pass1Parsed.items.length === 0 ||
+      pass1Raw.confidence < 62 ||
+      pass1Raw.lines.length < 6
+    ) {
+      const pass2Raw = await runSingleTesseractPass(
+        tessLang,
+        primary,
+        PSM.SINGLE_BLOCK,
+      );
+      const pass2Parsed = parseReceiptLinesMultilingual(
+        pass2Raw.lines,
+        categories,
+        { confidenceScore: pass2Raw.confidence },
+      );
+      if (
+        scoreParsedReceipt(pass2Parsed, pass2Raw) >
+        scoreParsedReceipt(bestParsed, bestRaw)
+      ) {
+        bestRaw = pass2Raw;
+        bestParsed = pass2Parsed;
+      }
+
+      if (bestParsed.items.length < 2 || bestRaw.confidence < 60) {
+        const pass3Raw = await runSingleTesseractPass(
+          tessLang,
+          fallback,
+          PSM.SINGLE_BLOCK,
+        );
+        const pass3Parsed = parseReceiptLinesMultilingual(
+          pass3Raw.lines,
+          categories,
+          { confidenceScore: pass3Raw.confidence },
+        );
+        if (
+          scoreParsedReceipt(pass3Parsed, pass3Raw) >
+          scoreParsedReceipt(bestParsed, bestRaw)
+        ) {
+          bestRaw = pass3Raw;
+          bestParsed = pass3Parsed;
+        }
+      }
+    }
+
+    perFileResults.push({ parsed: bestParsed, raw: bestRaw });
   }
 
   if (perFileResults.length === 1) {
@@ -262,14 +402,79 @@ export async function extractRestaurantBillLocally(
     raw: LocalRawOcrOutput;
   }[] = [];
 
+  const tessLang = mapOcrLanguage(ocrLang);
+
   for (const file of files) {
-    const raw = await recognizeDocumentLocally(file, ocrLang);
-    const parsed = parseRestaurantLinesLocally(raw.lines, {
-      confidenceScore: raw.confidence,
+    if (file.mimeType === 'application/pdf') {
+      const raw = await recognizeDocumentLocally(file, ocrLang);
+      const parsed = parseRestaurantLinesLocally(raw.lines, {
+        confidenceScore: raw.confidence,
+      });
+      parsed.engineUsed = raw.engineUsed;
+      parsed.ocrConfidence = Math.round(raw.confidence);
+      perFile.push({ parsed, raw });
+      continue;
+    }
+
+    const buffer = decodeBase64ToBuffer(file.base64Data);
+    const { primary, fallback } = await prepareReceiptImageVariants(buffer);
+
+    const pass1Raw = await runSingleTesseractPass(tessLang, primary, PSM.AUTO);
+    const pass1Parsed = parseRestaurantLinesLocally(pass1Raw.lines, {
+      confidenceScore: pass1Raw.confidence,
     });
-    parsed.engineUsed = raw.engineUsed;
-    parsed.ocrConfidence = Math.round(raw.confidence);
-    perFile.push({ parsed, raw });
+
+    let bestRaw = pass1Raw;
+    let bestParsed = pass1Parsed;
+
+    const scoreBill = (p: OcrRestaurantResponse, r: LocalRawOcrOutput) => {
+      const sum = p.items.reduce((s, it) => s + it.totalPrice, 0);
+      const bonus =
+        p.totalAmount > 0 &&
+        p.items.length > 0 &&
+        Math.abs(sum - p.totalAmount) / p.totalAmount <= 0.15
+          ? 25
+          : 0;
+      return p.items.length * 22 + r.confidence * 0.7 + bonus;
+    };
+
+    if (
+      pass1Parsed.items.length === 0 ||
+      pass1Raw.confidence < 62 ||
+      pass1Raw.lines.length < 6
+    ) {
+      const pass2Raw = await runSingleTesseractPass(
+        tessLang,
+        primary,
+        PSM.SINGLE_BLOCK,
+      );
+      const pass2Parsed = parseRestaurantLinesLocally(pass2Raw.lines, {
+        confidenceScore: pass2Raw.confidence,
+      });
+      if (scoreBill(pass2Parsed, pass2Raw) > scoreBill(bestParsed, bestRaw)) {
+        bestRaw = pass2Raw;
+        bestParsed = pass2Parsed;
+      }
+
+      if (bestParsed.items.length < 2 || bestRaw.confidence < 60) {
+        const pass3Raw = await runSingleTesseractPass(
+          tessLang,
+          fallback,
+          PSM.SINGLE_BLOCK,
+        );
+        const pass3Parsed = parseRestaurantLinesLocally(pass3Raw.lines, {
+          confidenceScore: pass3Raw.confidence,
+        });
+        if (scoreBill(pass3Parsed, pass3Raw) > scoreBill(bestParsed, bestRaw)) {
+          bestRaw = pass3Raw;
+          bestParsed = pass3Parsed;
+        }
+      }
+    }
+
+    bestParsed.engineUsed = bestRaw.engineUsed;
+    bestParsed.ocrConfidence = Math.round(bestRaw.confidence);
+    perFile.push({ parsed: bestParsed, raw: bestRaw });
   }
 
   if (perFile.length === 1) {
@@ -305,7 +510,16 @@ export async function extractExpirationLocally(
   confidence: string;
   engineUsed: 'local-tesseract' | 'local-pdf';
 }> {
-  const raw = await recognizeDocumentLocally(file, ocrLang);
+  if (file.mimeType === 'application/pdf') {
+    const raw = await recognizeDocumentLocally(file, ocrLang);
+    const extracted = extractExpirationDateFromText(raw.rawText);
+    return { ...extracted, engineUsed: raw.engineUsed };
+  }
+
+  const buffer = decodeBase64ToBuffer(file.base64Data);
+  const enhanced = await prepareExpirationImage(buffer);
+  const tessLang = mapOcrLanguage(ocrLang);
+  const raw = await runSingleTesseractPass(tessLang, enhanced, PSM.SINGLE_BLOCK);
   const extracted = extractExpirationDateFromText(raw.rawText);
   return {
     ...extracted,

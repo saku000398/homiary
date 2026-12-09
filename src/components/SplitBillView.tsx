@@ -22,7 +22,9 @@ import {
   generateSampleRestaurantBillDataUrl,
   readFileAsDataUrl,
 } from '../api';
+import { getMessages } from '../i18n';
 import type {
+  AppLanguage,
   CurrencyCode,
   DatasetReceiptSample,
   FamilyGroup,
@@ -38,10 +40,12 @@ import type {
 } from '../types';
 
 interface SplitBillViewProps {
+  appLanguage?: AppLanguage;
   user: UserProfile;
   group: FamilyGroup | null;
   fxRates: Record<CurrencyCode, number>;
   splitBills: SplitBillRecord[];
+  showDemoSamples?: boolean;
   onRefresh: () => Promise<void>;
 }
 
@@ -67,12 +71,15 @@ interface UndoSnapshot {
 }
 
 export const SplitBillView: React.FC<SplitBillViewProps> = ({
+  appLanguage,
   user,
   group,
   fxRates,
   splitBills,
+  showDemoSamples = false,
   onRefresh,
 }) => {
+  const t = getMessages(appLanguage || group?.language);
   const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
 
   const [title, setTitle] = useState('');
@@ -112,11 +119,12 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
   const [datasetSamples, setDatasetSamples] = useState<DatasetReceiptSample[]>([]);
 
   useEffect(() => {
+    if (!showDemoSamples || datasetSamples.length > 0) return;
     api
       .getOcrSamples()
       .then((res) => setDatasetSamples(res.samples || []))
       .catch(() => {});
-  }, []);
+  }, [showDemoSamples, datasetSamples.length]);
 
   // Undo & Drag-and-Drop state
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
@@ -698,10 +706,10 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
-              外食・割り勘計算（立て替え精算）
+              {t.splitTitle}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              1. みんなで割るもの（ボトル等） → 2. 各人の食事（ドラッグ＆ドロップで別メンバーへ移動・戻す取消も可） → 3. 検算と家計簿記録
+              {t.splitSubtitle}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -740,35 +748,39 @@ export const SplitBillView: React.FC<SplitBillViewProps> = ({
                 className="hidden"
               />
             </label>
-            <button
-              type="button"
-              disabled={ocrLoading}
-              onClick={handleSampleBill}
-              className="min-h-[42px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-4 h-4 text-teal-700" />
-              <span>居酒屋サンプルを試す</span>
-            </button>
-            {datasetSamples
-              .filter(
-                (s) =>
-                  s.kind === 'restaurant' ||
-                  s.id === 'ds-my-sroie' ||
-                  s.id === 'ds-jp-convenience',
-              )
-              .map((sample) => (
+            {showDemoSamples && (
+              <>
                 <button
-                  key={sample.id}
                   type="button"
                   disabled={ocrLoading}
-                  onClick={() => handleDatasetSampleBill(sample)}
-                  title={`${sample.dataset} (${sample.fileName})`}
-                  className="min-h-[42px] px-3 py-2 bg-white border border-slate-200 hover:bg-teal-50 hover:border-teal-300 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                  onClick={handleSampleBill}
+                  className="min-h-[42px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Receipt className="w-3.5 h-3.5 text-teal-700" />
-                  <span>{sample.shortLabel}</span>
+                  <Sparkles className="w-4 h-4 text-teal-700" />
+                  <span>居酒屋サンプルを試す</span>
                 </button>
-              ))}
+                {datasetSamples
+                  .filter(
+                    (s) =>
+                      s.kind === 'restaurant' ||
+                      s.id === 'ds-my-sroie' ||
+                      s.id === 'ds-jp-convenience',
+                  )
+                  .map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      disabled={ocrLoading}
+                      onClick={() => handleDatasetSampleBill(sample)}
+                      title={`${sample.dataset} (${sample.fileName})`}
+                      className="min-h-[42px] px-3 py-2 bg-white border border-slate-200 hover:bg-teal-50 hover:border-teal-300 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-teal-700" />
+                      <span>{sample.shortLabel}</span>
+                    </button>
+                  ))}
+              </>
+            )}
             {billPreviewUrl && (
               <button
                 type="button"

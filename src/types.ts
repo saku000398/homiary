@@ -27,6 +27,7 @@ export interface UserProfile {
   avatarColor: string;
   friendCode: string;
   friendIds: string[];
+  preferredLanguage?: AppLanguage;
   isDemo?: boolean;
 }
 
@@ -115,6 +116,12 @@ export interface GroupChatMessage {
   createdAt: string;
 }
 
+export type ShoppingPriceSource =
+  | 'history'
+  | 'web'
+  | 'unavailable'
+  | 'manual';
+
 export interface ShoppingListItem {
   id: string;
   groupId: string;
@@ -133,6 +140,12 @@ export interface ShoppingListItem {
   sourceItemId: string | null;
   autoAdded?: boolean;
   autoAddedReason?: string;
+  estimatedUnitPrice?: number | null;
+  estimatedTotalPrice?: number | null;
+  priceCurrency?: CurrencyCode;
+  priceSource?: ShoppingPriceSource;
+  priceBasisLabel?: string;
+  priceCheckedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -187,6 +200,11 @@ export interface ShoppingSuggestion {
   nextPredictedDate: string;
   reason: string;
   lastPurchasedAt: string;
+  estimatedUnitPrice?: number | null;
+  estimatedTotalPrice?: number | null;
+  priceCurrency?: CurrencyCode;
+  priceSource?: ShoppingPriceSource;
+  priceBasisLabel?: string;
 }
 
 export interface LearnedPurchasePattern {
@@ -475,6 +493,7 @@ export interface DatasetReceiptSample {
 export type RecipeCuisineCode =
   | 'all'
   | 'Japanese'
+  | 'Korean'
   | 'Italian'
   | 'French'
   | 'Chinese'
@@ -496,15 +515,28 @@ export interface RecipeIngredientStatus {
   isPantryStaple: boolean;
 }
 
+export type RecipeSourceName =
+  | 'クラシル'
+  | 'デリッシュキッチン'
+  | '味の素パーク'
+  | '楽天レシピ'
+  | 'TheMealDB'
+  | 'BBC Good Food'
+  | 'DummyJSON'
+  | 'Forkify';
+
 export interface RecipeResult {
   id: string;
   title: string;
+  originalTitle?: string;
   description: string;
-  sourceName: 'クラシル' | 'TheMealDB';
+  sourceName: RecipeSourceName;
   sourceUrl: string;
   imageUrl: string | null;
   cuisineCode: Exclude<RecipeCuisineCode, 'all'> | 'Other';
   cuisineLabel: string;
+  sourceLanguage?: 'ja' | 'en';
+  translatedToLanguage?: AppLanguage;
   cookMinutes: number | null;
   servings: string | null;
   ingredients: RecipeIngredientStatus[];
@@ -520,6 +552,7 @@ export interface RecipeSearchResponse {
   searchedTermsJa: string[];
   searchedTermsEn: string[];
   sourcesUsed: string[];
+  targetLanguage: AppLanguage;
   cached: boolean;
 }
 

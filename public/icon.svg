@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="kurashikoBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F766E" />
+      <stop offset="100%" stop-color="#115E59" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#kurashikoBg)" />
+  <rect x="116" y="96" width="280" height="320" rx="42" fill="#FFFFFF" />
+  <line x1="116" y1="224" x2="396" y2="224" stroke="#CBD5E1" stroke-width="14" />
+  <rect x="152" y="142" width="18" height="52" rx="9" fill="#0F766E" />
+  <rect x="152" y="260" width="18" height="72" rx="9" fill="#0F766E" />
+  <circle cx="332" cy="166" r="24" fill="#CCFBF1" />
+  <path d="M321 166l8 8 15-16" stroke="#0F766E" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="220" y="268" width="128" height="20" rx="10" fill="#E2E8F0" />
+  <rect x="220" y="308" width="96" height="20" rx="10" fill="#99F6E4" />
+  <rect x="220" y="348" width="112" height="20" rx="10" fill="#E2E8F0" />
+</svg>

@@ -40,6 +40,7 @@ import type {
 } from '../types';
 import { DataExportPanel } from './DataExportPanel';
 import { ItemIcon } from './ItemIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type SettingsSubPage =
   | 'menu'
@@ -51,6 +52,12 @@ export type SettingsSubPage =
 
 interface AlertsAndSettingsViewProps {
   mode: 'alerts' | 'settings';
+  appLanguage: AppLanguage;
+  onChangeLanguage?: (lang: AppLanguage) => Promise<void> | void;
+  showDemoSamples?: boolean;
+  onToggleDemoSamples?: (enabled: boolean) => void;
+  initialExportMonth?: string;
+  initialExportScope?: 'all' | 'shared' | 'personal';
   user: UserProfile;
   group: FamilyGroup | null;
   groups: FamilyGroup[];
@@ -69,6 +76,12 @@ interface AlertsAndSettingsViewProps {
 
 export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   mode,
+  appLanguage,
+  onChangeLanguage,
+  showDemoSamples = false,
+  onToggleDemoSamples,
+  initialExportMonth,
+  initialExportScope,
   user,
   group,
   groups,
@@ -84,6 +97,7 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   onRefresh,
   onSwitchUser,
 }) => {
+  const t = getMessages(appLanguage);
   const [subPage, setSubPage] = useState<SettingsSubPage>(initialSubPage || 'menu');
   const [copied, setCopied] = useState(false);
   const [copiedFriendCode, setCopiedFriendCode] = useState(false);
@@ -383,14 +397,17 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   };
 
   const handleUpdateLanguage = async (language: AppLanguage) => {
-    if (!group) return;
     setBusy(true);
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      await api.updateGroupSettings({ language });
-      await onRefresh();
-      setStatusMsg(`表示言語を ${LANGUAGE_LABELS[language]} に変更しました。`);
+      if (onChangeLanguage) {
+        await onChangeLanguage(language);
+      } else {
+        await api.updateUserLanguage(language);
+        await onRefresh();
+      }
+      setStatusMsg(`${LANGUAGE_LABELS[language]} — ${getMessages(language).appLanguageUpdated}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '言語設定の更新に失敗しました');
     } finally {
@@ -452,10 +469,14 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-lg font-semibold text-slate-900">
-              期限・残数アラート ({notifications.length}件)
+              {t.dashboardAlertsCardTitle} ({notifications.length})
             </h2>
             <p className="text-xs text-slate-500">
-              標準設定: 食材は賞味期限の{group?.defaultAlerts.foodExpiryDays ?? 3}日前、日用品は残り{group?.defaultAlerts.dailyMinQty ?? 1}以下で通知。共有対象の在庫はグループ全員へ通知されます。
+              {t.alertsConfigPrefix}
+              {group?.defaultAlerts.foodExpiryDays ?? 3}
+              {t.alertsConfigMid}
+              {group?.defaultAlerts.dailyMinQty ?? 1}
+              {t.alertsConfigSuffix}
             </p>
           </div>
           {notifPermission !== 'unsupported' && (
@@ -464,19 +485,19 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleRequestBrowserNotifications}
-                  className="min-h-[42px] px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Bell className="w-4 h-4" />
-                  <span>ブラウザ通知を許可</span>
+                  <span>{t.alertsBrowserAllow}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleSendTestNotification}
-                  className="min-h-[42px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[42px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Bell className="w-4 h-4 text-teal-700" />
-                  <span>通知テスト送信</span>
+                  <span>{t.alertsBrowserTest}</span>
                 </button>
               )}
             </div>
@@ -486,10 +507,10 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
         {notifications.length === 0 ? (
           <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2">
             <p className="text-base font-medium text-slate-800">
-              現在お知らせはありません
+              {t.alertsEmptyTitle}
             </p>
             <p className="text-sm text-slate-500">
-              賞味期限が近い食材や、残りが少ない日用品が検出されるとここに表示されます。
+              {t.alertsEmptyDesc}
             </p>
           </div>
         ) : (
@@ -550,7 +571,7 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                     type="button"
                     disabled={Boolean(n.autoAddedToShopping)}
                     onClick={() => handleAddAlertToShopping(n, linkedLot)}
-                    className="min-h-[38px] px-3 py-1.5 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-60 disabled:hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    className="min-h-[40px] px-3 py-1.5 bg-slate-100 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-60 disabled:hover:bg-slate-100 text-slate-700 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {n.autoAddedToShopping || alertAddedId === n.id ? (
                       <Check className="w-3.5 h-3.5 text-teal-700" />
@@ -559,8 +580,8 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                     )}
                     <span>
                       {n.autoAddedToShopping || alertAddedId === n.id
-                        ? '追加済み'
-                        : '買い物リストへ'}
+                        ? t.alertsAdded
+                        : t.dashboardGoShoppingList}
                     </span>
                   </button>
                 </div>
@@ -577,25 +598,24 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     { title: string; subtitle: string }
   > = {
     general: {
-      title: '通貨・言語設定',
-      subtitle: 'メイン通貨の換算基準とアプリの表示言語を切り替えます。',
+      title: t.settingsLanguageSubTitle,
+      subtitle: t.settingsLanguageSubDesc,
     },
     family: {
-      title: 'フレンド・共有グループ管理',
-      subtitle:
-        'フレンドを追加し、冷蔵庫や日用品を共有するグループ（例: 家族、ルームシェア）を作成・管理します。',
+      title: t.settingsFriendsSubTitle,
+      subtitle: t.settingsFriendsSubDesc,
     },
     sharing: {
-      title: '共有初期設定・通知タイミング',
-      subtitle: '種類ごとの共有範囲と賞味期限・残数アラートの基準日数を設定します。',
+      title: t.settingsSharingSubTitle,
+      subtitle: t.settingsSharingSubDesc,
     },
     categories: {
-      title: 'カテゴリ・サブカテゴリ設定',
-      subtitle: '自動分類や在庫管理の対象にするカテゴリをカスタマイズします。',
+      title: t.settingsCategoriesSubTitle,
+      subtitle: t.settingsCategoriesSubDesc,
     },
     export: {
-      title: 'データ出力（スプレッドシート・CSV）',
-      subtitle: '月間の家計簿・在庫データを Google スプレッドシートまたは CSV 形式で書き出します。',
+      title: t.settingsExportSubTitle,
+      subtitle: t.settingsExportSubDesc,
     },
   };
 
@@ -609,13 +629,13 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
   }[] = [
     {
       id: 'family',
-      title: 'フレンド・共有グループ管理',
-      summary: `フレンド ${friends.length}人${
+      title: t.settingsFriendsSubTitle,
+      summary: `${friends.length} · ${
+        group ? `${group.name} (${group.members.length})` : t.noGroup
+      }${
         incomingFriendRequests.length > 0
-          ? `（申請 ${incomingFriendRequests.length}件）`
+          ? ` (+${incomingFriendRequests.length})`
           : ''
-      } · ${
-        group ? `選択中: ${group.name} (${group.members.length}人)` : 'グループ未参加'
       }`,
       Icon: Users,
       iconBg: 'bg-sky-50',
@@ -623,32 +643,32 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
     },
     {
       id: 'general',
-      title: '通貨・言語設定',
-      summary: `メイン通貨: ${group?.baseCurrency || 'JPY'} · 表示言語: ${LANGUAGE_LABELS[group?.language || 'ja']}`,
+      title: t.settingsLanguageSubTitle,
+      summary: `${t.mainCurrencyLabel}: ${group?.baseCurrency || 'JPY'}`,
       Icon: Globe,
       iconBg: 'bg-teal-50',
       iconText: 'text-teal-700',
     },
     {
       id: 'sharing',
-      title: '共有初期設定・通知タイミング',
-      summary: `食材 ${group?.defaultAlerts.foodExpiryDays ?? 3}日前通知 · 日用品 残り${group?.defaultAlerts.dailyMinQty ?? 1}以下で通知`,
+      title: t.settingsSharingSubTitle,
+      summary: `${group?.defaultAlerts.foodExpiryDays ?? 3}d / ${group?.defaultAlerts.dailyMinQty ?? 1}`,
       Icon: Shield,
       iconBg: 'bg-amber-50',
       iconText: 'text-amber-700',
     },
     {
       id: 'categories',
-      title: 'カテゴリ・サブカテゴリ設定',
-      summary: `${categories.length}カテゴリ登録済み（自動分類・在庫対象管理）`,
+      title: t.settingsCategoriesSubTitle,
+      summary: `${categories.length}`,
       Icon: Tags,
       iconBg: 'bg-indigo-50',
       iconText: 'text-indigo-700',
     },
     {
       id: 'export',
-      title: 'データ出力（スプレッドシート・CSV）',
-      summary: 'Google スプレッドシート出力 · 家計簿 / 在庫 CSV ダウンロード',
+      title: t.settingsExportSubTitle,
+      summary: 'Google Sheets · CSV',
       Icon: FileSpreadsheet,
       iconBg: 'bg-emerald-50',
       iconText: 'text-emerald-700',
@@ -661,15 +681,62 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
       <div className="max-w-2xl mx-auto space-y-5">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">設定</h2>
+            <h2 className="text-lg font-bold text-slate-900">{t.settingsTitle}</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              変更・操作したい項目を選択してください
+              {t.settingsSubtitle}
             </p>
           </div>
           <span className="text-xs text-slate-500 tabular-nums">
-            最終同期 {new Date(syncedAt).toLocaleTimeString('ja-JP')}
+            {t.settingsLastSync} {new Date(syncedAt).toLocaleTimeString()}
           </span>
         </div>
+
+        {/* Direct App Language Switcher Card */}
+        <section
+          aria-label={t.appLanguageMenuTitle}
+          className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                <Globe className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-900">
+                  {t.appLanguageMenuTitle}
+                </div>
+                <div className="text-xs text-slate-500 truncate">
+                  {t.appLanguageMenuHint}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {(Object.keys(LANGUAGE_LABELS) as AppLanguage[]).map((lang) => {
+              const active = appLanguage === lang;
+              return (
+                <button
+                  key={lang}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleUpdateLanguage(lang)}
+                  className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-teal-700 border-teal-700 text-white'
+                      : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {LANGUAGE_LABELS[lang]}
+                </button>
+              );
+            })}
+          </div>
+          {statusMsg && (
+            <div className="p-2.5 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900">
+              {statusMsg}
+            </div>
+          )}
+        </section>
 
         <div className="bg-white border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
           {menuItems.map(({ id, title, summary, Icon, iconBg, iconText }) => (
@@ -698,6 +765,34 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
             </button>
           ))}
         </div>
+
+        {/* PWA Home Screen Installation */}
+        <PWAInstallButton appLanguage={appLanguage} variant="card" />
+
+        {/* Optional Developer / Demo Sample Toggle */}
+        {onToggleDemoSamples && (
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-slate-900">
+                デモ・テスト用サンプルボタンを表示
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                レシート読取や割り勘画面に、動作確認用のサンプル伝票・テストデータボタンを表示します
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onToggleDemoSamples(!showDemoSamples)}
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                showDemoSamples
+                  ? 'bg-teal-700 text-white'
+                  : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {showDemoSamples ? 'ON' : 'OFF'}
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -714,7 +809,7 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
           className="min-h-[42px] px-3.5 py-1.5 bg-white border border-slate-200 hover:border-slate-300 text-slate-700 hover:text-slate-900 text-xs font-semibold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>設定一覧へ戻る</span>
+          <span>{t.settingsBackToMenu}</span>
         </button>
 
         <div>
@@ -734,22 +829,22 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
         </div>
       )}
 
-      {/* Subpage 1: Currency & Language */}
+      {/* Subpage 1: Group Main Currency */}
       {subPage === 'general' && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-          {!group ? (
-            <p className="text-sm text-slate-500">
-              家族グループを作成または参加すると、メイン通貨・言語設定を利用できます。
-            </p>
-          ) : (
-            <>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                海外旅行中の外貨レシートや外食費を登録しても、ここで選んだメイン通貨へ自動換算して合計を表示します。
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+            {!group ? (
+              <p className="text-sm text-slate-500">
+                {t.settingsCurrencyNeedGroup}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+            ) : (
+              <>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  海外旅行中の外貨レシートや外食費を登録しても、ここで選んだメイン通貨へ自動換算して合計を表示します。
+                </p>
+                <div className="max-w-sm">
                   <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                    {getMessages(group.language).mainCurrencyLabel}
+                    {t.mainCurrencyLabel}
                   </label>
                   <select
                     disabled={busy}
@@ -766,28 +861,9 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
-                    {getMessages(group.language).languageLabel}
-                  </label>
-                  <select
-                    disabled={busy}
-                    value={group.language || 'ja'}
-                    onChange={(e) =>
-                      handleUpdateLanguage(e.target.value as AppLanguage)
-                    }
-                    className="w-full min-h-[44px] px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-sm"
-                  >
-                    {(Object.keys(LANGUAGE_LABELS) as AppLanguage[]).map((lang) => (
-                      <option key={lang} value={lang}>
-                        {LANGUAGE_LABELS[lang]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </>
-          )}
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -1577,7 +1653,13 @@ export const AlertsAndSettingsView: React.FC<AlertsAndSettingsViewProps> = ({
 
       {/* Subpage 5: Data Export (Google Sheets & CSV) */}
       {subPage === 'export' && (
-        <DataExportPanel group={group} items={items} receipts={receipts} />
+        <DataExportPanel
+          group={group}
+          items={items}
+          receipts={receipts}
+          initialMonth={initialExportMonth}
+          initialScope={initialExportScope}
+        />
       )}
     </div>
   );

@@ -16,6 +16,7 @@ import {
   normalizeItemKey,
   simplifyItemName,
 } from '../src/utils/itemNormalization';
+import { estimatePriceFromHistoryLots } from '../src/utils/priceHistoryMatcher';
 
 export interface DismissedSuggestionRecord {
   suggestionKey: string;
@@ -206,6 +207,16 @@ export function evaluateAutoAddLowStockItem(params: {
     : `在庫少のため自動追加（残 ${totalScopeStock}${lot.unit}）`;
 
   const nowIso = new Date().toISOString();
+  const scopeLots = store.items.filter((i) => isSameScope(i, lot));
+  const priceEst = estimatePriceFromHistoryLots({
+    itemName: lot.itemName,
+    quantity,
+    unit,
+    items: scopeLots,
+    baseCurrency: group?.baseCurrency || 'JPY',
+    sourceItemId: lot.id,
+  });
+
   const addedItem: ShoppingListItem = {
     id: `shop-${crypto.randomBytes(6).toString('hex')}`,
     groupId: lot.groupId,
@@ -224,6 +235,12 @@ export function evaluateAutoAddLowStockItem(params: {
     sourceItemId: lot.id,
     autoAdded: true,
     autoAddedReason: reason,
+    estimatedUnitPrice: priceEst?.estimatedUnitPrice ?? null,
+    estimatedTotalPrice: priceEst?.estimatedTotalPrice ?? null,
+    priceCurrency: group?.baseCurrency || 'JPY',
+    priceSource: priceEst ? 'history' : undefined,
+    priceBasisLabel: priceEst?.priceBasisLabel,
+    priceCheckedAt: priceEst ? nowIso : null,
     createdAt: nowIso,
     updatedAt: nowIso,
   };
@@ -762,6 +779,15 @@ export function analyzeShoppingPredictions(params: {
     });
 
     if (!inUncheckedShoppingList && !isDismissed) {
+      const sugPrice = estimatePriceFromHistoryLots({
+        itemName: displayTitle,
+        quantity: buyQty,
+        unit: buyUnit,
+        items: store.items.filter((lot) => isSameScope(lot, sampleEvent)),
+        baseCurrency: group?.baseCurrency || 'JPY',
+        sourceItemId: refLot?.id,
+      });
+
       shoppingSuggestions.push({
         id: `sug-${crypto.createHash('md5').update(bucketKey).digest('hex').slice(0, 10)}`,
         suggestionKey: bucketKey,
@@ -790,6 +816,11 @@ export function analyzeShoppingPredictions(params: {
         nextPredictedDate,
         reason,
         lastPurchasedAt: latestTrip.date,
+        estimatedUnitPrice: sugPrice?.estimatedUnitPrice ?? null,
+        estimatedTotalPrice: sugPrice?.estimatedTotalPrice ?? null,
+        priceCurrency: group?.baseCurrency || 'JPY',
+        priceSource: sugPrice ? 'history' : undefined,
+        priceBasisLabel: sugPrice?.priceBasisLabel,
       });
     }
   }
@@ -881,6 +912,12 @@ export function applyPermittedPredictiveAutoAdds(params: {
       sourceItemId: null,
       autoAdded: true,
       autoAddedReason: reason,
+      estimatedUnitPrice: sug.estimatedUnitPrice ?? null,
+      estimatedTotalPrice: sug.estimatedTotalPrice ?? null,
+      priceCurrency: sug.priceCurrency || group?.baseCurrency || 'JPY',
+      priceSource: sug.priceSource,
+      priceBasisLabel: sug.priceBasisLabel,
+      priceCheckedAt: sug.priceSource ? nowIso : null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };

@@ -41,6 +41,7 @@ interface ScannerModalProps {
   group: FamilyGroup | null;
   categories: CategoryDef[];
   fxRates: Record<CurrencyCode, number>;
+  showDemoSamples?: boolean;
   onRegistered: () => Promise<void>;
 }
 
@@ -48,6 +49,10 @@ interface PendingUploadFile {
   fileName: string;
   mimeType: string;
   dataUrl: string;
+}
+
+interface BarcodeQueuedItem extends OcrDraftItem {
+  barcode?: string | null;
 }
 
 const UNIT_OPTIONS = ['個', '本', '玉', '袋', 'パック', 'g', 'ml', 'ロール', '着', '足'];
@@ -58,6 +63,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   group,
   categories,
   fxRates,
+  showDemoSamples = false,
   onRegistered,
 }) => {
   const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
@@ -98,14 +104,29 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Barcode state
+  // Barcode state (continuous queue workflow)
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeLoading, setBarcodeLoading] = useState(false);
   const [barcodeMessage, setBarcodeMessage] = useState<string | null>(null);
-  const [barcodeItem, setBarcodeItem] = useState<OcrDraftItem | null>(null);
-  const [barcodeCode, setBarcodeCode] = useState<string | null>(null);
-  const [expOcrLoading, setExpOcrLoading] = useState(false);
+  const [barcodeQueue, setBarcodeQueue] = useState<BarcodeQueuedItem[]>([]);
+  const [barcodeStore, setBarcodeStore] = useState('');
+  const [continuousScan, setContinuousScan] = useState(true);
+  const [expOcrLoadingId, setExpOcrLoadingId] = useState<string | null>(null);
   const [expOcrNote, setExpOcrNote] = useState<string | null>(null);
+
+  const continuousScanRef = useRef(continuousScan);
+  const barcodeQueueRef = useRef<BarcodeQueuedItem[]>(barcodeQueue);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const lastScannedRef = useRef<{ code: string; at: number } | null>(null);
+  const barcodeBusyRef = useRef(false);
+
+  useEffect(() => {
+    continuousScanRef.current = continuousScan;
+  }, [continuousScan]);
+
+  useEffect(() => {
+    barcodeQueueRef.current = barcodeQueue;
+  }, [barcodeQueue]);
 
   // Manual entry state
   const [manualItems, setManualItems] = useState<OcrDraftItem[]>([]);
@@ -118,6 +139,32 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const defaultCat = categories[0];
+
+  const playScanBeep = () => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.09);
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 160);
+    } catch {
+      // Ignore audio errors on restricted browsers
+    }
+  };
 
   const createEmptyDraft = (): OcrDraftItem => {
     const cat = defaultCat;
@@ -146,7 +193,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     if (isOpen && manualItems.length === 0 && categories.length > 0) {
       setManualItems([createEmptyDraft()]);
     }
-    if (isOpen && datasetSamples.length === 0) {
+    if (isOpen && showDemoSamples && datasetSamples.length === 0) {
       api
         .getOcrSamples()
         .then((res) => setDatasetSamples(res.samples || []))
@@ -155,7 +202,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     if (!isOpen) {
       stopCamera();
     }
-  }, [isOpen, categories.length]);
+  }, [isOpen, categories.length, showDemoSamples]);
 
   useEffect(() => {
     return () => {
@@ -168,15 +215,21 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    barcodeBusyRef.current = false;
     setCameraMode('none');
   };
 
   const startCamera = async (mode: 'receipt' | 'barcode') => {
     setOcrError(null);
     setBarcodeMessage(null);
+    lastScannedRef.current = null;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
       });
       streamRef.current = stream;
       setCameraMode(mode);
@@ -200,26 +253,45 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         });
         const poll = async () => {
           if (!streamRef.current || !videoRef.current) return;
-          try {
-            const codes = await detector.detect(videoRef.current);
-            if (codes.length > 0 && codes[0].rawValue) {
-              const code = codes[0].rawValue;
-              stopCamera();
-              setBarcodeInput(code);
-              await handleBarcodeLookup(code);
-              return;
+          if (!barcodeBusyRef.current) {
+            try {
+              const codes = await detector.detect(videoRef.current);
+              const rawCode = codes.find((c) => c.rawValue)?.rawValue?.trim();
+              if (rawCode) {
+                const now = Date.now();
+                const recentlySame =
+                  lastScannedRef.current &&
+                  lastScannedRef.current.code === rawCode &&
+                  now - lastScannedRef.current.at < 2200;
+
+                if (!recentlySame) {
+                  lastScannedRef.current = { code: rawCode, at: now };
+                  if (!continuousScanRef.current) {
+                    stopCamera();
+                    setBarcodeInput(rawCode);
+                    await handleBarcodeLookup(rawCode, false);
+                    return;
+                  }
+                  barcodeBusyRef.current = true;
+                  try {
+                    await handleBarcodeLookup(rawCode, true);
+                  } finally {
+                    barcodeBusyRef.current = false;
+                  }
+                }
+              }
+            } catch {
+              // Continue scanning
             }
-          } catch {
-            // Continue scanning
           }
           if (streamRef.current) {
-            setTimeout(poll, 350);
+            setTimeout(poll, 320);
           }
         };
         setTimeout(poll, 400);
       } else if (mode === 'barcode') {
         setBarcodeMessage(
-          'このブラウザは自動バーコード検出（BarcodeDetector）未対応です。JANコードを手入力するかサンプルをお試しください。',
+          'このブラウザはカメラ自動バーコード検出未対応です。JANコード入力または外付けバーコードリーダーをご利用ください。',
         );
       }
     } catch {
@@ -239,7 +311,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
     setPendingFiles((prev) => [
       ...prev,
       {
@@ -618,18 +690,50 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     ]);
   };
 
-  const handleBarcodeLookup = async (codeOverride?: string) => {
+  const handleBarcodeLookup = async (
+    codeOverride?: string,
+    fromContinuousCamera = false,
+  ) => {
     const code = (codeOverride ?? barcodeInput).replace(/[^0-9]/g, '');
     if (!code) {
       setBarcodeMessage('8〜14桁のバーコード数字を入力してください。');
       return;
     }
+
+    // Check if already queued -> increment quantity cleanly without duplicate rows
+    const existing = barcodeQueueRef.current.find((item) => item.barcode === code);
+    if (existing) {
+      playScanBeep();
+      const nextQty = Number((existing.quantity + 1).toFixed(2));
+      setBarcodeQueue((prev) =>
+        prev.map((item) => {
+          if (item.tempId !== existing.tempId) return item;
+          const q = Number((item.quantity + 1).toFixed(2));
+          return {
+            ...item,
+            quantity: q,
+            totalPrice:
+              item.unitPrice > 0 ? Math.round(q * item.unitPrice) : item.totalPrice,
+          };
+        }),
+      );
+      setBarcodeMessage(
+        `「${existing.name || code}」を再スキャンしたため数量を ${nextQty} に増やしました`,
+      );
+      if (continuousScanRef.current) {
+        setBarcodeInput('');
+        if (!fromContinuousCamera) {
+          barcodeInputRef.current?.focus();
+        }
+      }
+      return;
+    }
+
     setBarcodeLoading(true);
     setBarcodeMessage(null);
     setExpOcrNote(null);
     try {
       const res = await api.lookupBarcode(code);
-      setBarcodeCode(res.barcode);
       const cat = categories.find((c) => c.id === res.categoryId) || defaultCat;
       const vis: Visibility =
         cat?.kind === 'food'
@@ -638,8 +742,8 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
             ? group?.defaultSharing.daily || 'shared'
             : group?.defaultSharing.ledger || 'shared';
 
-      setBarcodeItem({
-        tempId: `bc-${Date.now()}`,
+      const newItem: BarcodeQueuedItem = {
+        tempId: `bc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         name: res.productName,
         quantity: res.quantity || 1,
         unit: res.unit || '個',
@@ -650,14 +754,29 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         trackInventory: res.trackInventory,
         expirationDate: '',
         visibility: vis,
-      });
+        barcode: res.barcode,
+      };
+
+      playScanBeep();
+      setBarcodeQueue((prev) =>
+        continuousScanRef.current ? [newItem, ...prev] : [newItem],
+      );
 
       if (res.found) {
-        setBarcodeMessage(`「${res.productName}」を取得しました（出典: ${res.source}）`);
+        setBarcodeMessage(
+          `「${res.productName}」をスキャンリストに追加しました（出典: ${res.source}）`,
+        );
       } else {
         setBarcodeMessage(
-          `バーコード (${res.barcode}) の商品情報が外部データベースに見つかりませんでした。商品名を手入力して登録できます。`,
+          `バーコード (${res.barcode}) の商品は未登録でした。下のリストから商品名を手入力できます。`,
         );
+      }
+
+      if (continuousScanRef.current) {
+        setBarcodeInput('');
+        if (!fromContinuousCamera) {
+          barcodeInputRef.current?.focus();
+        }
       }
     } catch (err) {
       setBarcodeMessage(
@@ -669,11 +788,12 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
   };
 
   const handlePackageExpirationUpload = async (
+    itemTempId: string,
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
     const file = e.target.files?.[0];
-    if (!file || !barcodeItem) return;
-    setExpOcrLoading(true);
+    if (!file) return;
+    setExpOcrLoadingId(itemTempId);
     setExpOcrNote(null);
     try {
       const dataUrl = await readFileAsDataUrl(file);
@@ -686,7 +806,13 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         { ocrMode, ocrLang },
       );
       if (res.expirationDate) {
-        setBarcodeItem({ ...barcodeItem, expirationDate: res.expirationDate });
+        setBarcodeQueue((prev) =>
+          prev.map((item) =>
+            item.tempId === itemTempId
+              ? { ...item, expirationDate: res.expirationDate || '' }
+              : item,
+          ),
+        );
         setExpOcrNote(
           `賞味期限「${res.expirationDate}」を読み取りました（印字: ${res.rawText || '検出'}）`,
         );
@@ -700,7 +826,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         err instanceof Error ? err.message : '賞味期限の読み取りに失敗しました',
       );
     } finally {
-      setExpOcrLoading(false);
+      setExpOcrLoadingId(null);
       e.target.value = '';
     }
   };
@@ -785,7 +911,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
           expirationDate: i.expirationDate || undefined,
           visibility: i.visibility,
           trackInventory: i.trackInventory,
-          barcode: meta.barcode || null,
+          barcode: (i as BarcodeQueuedItem).barcode ?? meta.barcode ?? null,
         })),
       });
       await onRegistered();
@@ -793,7 +919,10 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       setPendingFiles([]);
       setSavedFiles([]);
       setDraftItems([]);
-      setBarcodeItem(null);
+      setBarcodeQueue([]);
+      setBarcodeStore('');
+      setBarcodeMessage(null);
+      setExpOcrNote(null);
       setBarcodeInput('');
       setManualItems([createEmptyDraft()]);
       onClose();
@@ -809,6 +938,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     list: OcrDraftItem[],
     setList: React.Dispatch<React.SetStateAction<OcrDraftItem[]>>,
     autoClassifyOnBlur = false,
+    allowDeleteLast = false,
   ) => {
     const cat = categories.find((c) => c.id === item.categoryId);
     return (
@@ -844,7 +974,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
               className="w-full min-h-[40px] px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-sm"
             />
           </div>
-          {list.length > 1 && (
+          {(list.length > 1 || allowDeleteLast) && (
             <button
               type="button"
               onClick={() => setList(list.filter((d) => d.tempId !== item.tempId))}
@@ -1230,25 +1360,29 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   <span>{cameraMode === 'receipt' ? 'カメラ停止' : 'カメラで撮影'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={ocrLoading}
-                  onClick={() => handleUseSampleReceipt('supermarket')}
-                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Sparkles className="w-4 h-4 text-teal-700" />
-                  <span>サンプル: スーパー(円)</span>
-                </button>
+                {showDemoSamples && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={ocrLoading}
+                      onClick={() => handleUseSampleReceipt('supermarket')}
+                      className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-4 h-4 text-teal-700" />
+                      <span>サンプル: スーパー(円)</span>
+                    </button>
 
-                <button
-                  type="button"
-                  disabled={ocrLoading}
-                  onClick={() => handleUseSampleReceipt('travel_usd')}
-                  className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Sparkles className="w-4 h-4 text-sky-700" />
-                  <span>サンプル: 海外土産($)</span>
-                </button>
+                    <button
+                      type="button"
+                      disabled={ocrLoading}
+                      onClick={() => handleUseSampleReceipt('travel_usd')}
+                      className="min-h-[44px] px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-4 h-4 text-sky-700" />
+                      <span>サンプル: 海外土産($)</span>
+                    </button>
+                  </>
+                )}
 
                 {pendingFiles.length > 0 && (
                   <button
@@ -1271,7 +1405,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 )}
               </div>
 
-              {datasetSamples.length > 0 && (
+              {showDemoSamples && datasetSamples.length > 0 && (
                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-wrap items-center gap-2">
                   <span className="text-xs font-medium text-slate-600 whitespace-nowrap mr-1">
                     データセット実写サンプル:
@@ -1295,24 +1429,35 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
               {/* Camera Live View */}
               {cameraMode === 'receipt' && (
                 <div className="bg-slate-900 rounded-2xl p-4 space-y-3">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className="w-full max-h-72 object-contain rounded-xl bg-black"
-                  />
+                  <div className="relative rounded-xl overflow-hidden bg-black">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className="w-full max-h-80 object-contain"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
+                    >
+                      <div className="w-[74%] max-w-[260px] h-[86%] border-2 border-dashed border-teal-300/80 rounded-xl shadow-[0_0_0_9999px_rgba(15,23,42,0.28)]" />
+                    </div>
+                  </div>
+                  <p className="text-center text-xs text-slate-300">
+                    明るい場所でレシートを平らにし、文字が枠内にまっすぐ収まるように撮影してください
+                  </p>
                   <div className="flex justify-center gap-3">
                     <button
                       type="button"
                       onClick={capturePhotoFromCamera}
-                      className="min-h-[44px] px-6 py-2 bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold rounded-xl cursor-pointer"
+                      className="min-h-[44px] px-6 py-2 bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold rounded-xl cursor-pointer whitespace-nowrap"
                     >
                       撮影して追加
                     </button>
                     <button
                       type="button"
                       onClick={stopCamera}
-                      className="min-h-[44px] px-4 py-2 bg-slate-700 text-white text-sm rounded-xl cursor-pointer"
+                      className="min-h-[44px] px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded-xl cursor-pointer whitespace-nowrap"
                     >
                       閉じる
                     </button>
@@ -1545,12 +1690,37 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: BARCODE + PACKAGE EXPIRATION OCR */}
+          {/* TAB 2: BARCODE (CONTINUOUS QUEUE) + PACKAGE EXPIRATION OCR */}
           {activeTab === 'barcode' && (
-            <div className="space-y-5 max-w-2xl mx-auto">
+            <div className="space-y-5 max-w-3xl mx-auto">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={continuousScan}
+                      onChange={(e) => setContinuousScan(e.target.checked)}
+                      className="w-4 h-4 accent-teal-700 rounded"
+                    />
+                    <span>連続スキャンモード（読み取り後もカメラ・入力を継続）</span>
+                  </label>
+                  {barcodeQueue.length > 0 && (
+                    <span className="text-xs font-semibold text-teal-800 tabular-nums">
+                      スキャン済み: {barcodeQueue.length}種類（合計{' '}
+                      {barcodeQueue.reduce((sum, i) => sum + (i.quantity || 1), 0)}点）
+                    </span>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleBarcodeLookup();
+                  }}
+                  className="flex flex-wrap gap-2"
+                >
                   <input
+                    ref={barcodeInputRef}
                     type="text"
                     inputMode="numeric"
                     value={barcodeInput}
@@ -1559,71 +1729,95 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                     className="flex-1 min-w-[200px] min-h-[44px] px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-sm font-mono"
                   />
                   <button
-                    type="button"
+                    type="submit"
                     disabled={barcodeLoading}
-                    onClick={() => handleBarcodeLookup()}
-                    className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl cursor-pointer"
+                    className="min-h-[44px] px-5 py-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl cursor-pointer whitespace-nowrap"
                   >
-                    {barcodeLoading ? '検索中...' : '商品検索'}
+                    {barcodeLoading ? '検索中...' : continuousScan ? '検索して追加' : '商品検索'}
                   </button>
                   <button
                     type="button"
                     onClick={() =>
                       cameraMode === 'barcode' ? stopCamera() : startCamera('barcode')
                     }
-                    className="min-h-[44px] px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                    className={`min-h-[44px] px-4 py-2 text-sm font-medium rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      cameraMode === 'barcode'
+                        ? 'bg-slate-900 text-white hover:bg-slate-800'
+                        : 'bg-white border border-slate-300 hover:bg-slate-50 text-slate-800'
+                    }`}
                   >
                     <Camera className="w-4 h-4" />
-                    <span>{cameraMode === 'barcode' ? '停止' : 'カメラ読取'}</span>
+                    <span>{cameraMode === 'barcode' ? 'カメラ停止' : '連続カメラ読取'}</span>
                   </button>
-                </div>
+                </form>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                  <span>サンプルJAN:</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBarcodeInput('4902720118903');
-                      handleBarcodeLookup('4902720118903');
-                    }}
-                    className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
-                  >
-                    4902720118903 (牛乳)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBarcodeInput('3017620422003');
-                      handleBarcodeLookup('3017620422003');
-                    }}
-                    className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
-                  >
-                    3017620422003 (OpenFoodFacts実検索)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBarcodeInput('4999999999999');
-                      handleBarcodeLookup('4999999999999');
-                    }}
-                    className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
-                  >
-                    4999999999999 (未登録時の手入力)
-                  </button>
-                </div>
+                {showDemoSamples && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 pt-1">
+                    <span>サンプルJAN:</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcodeInput('4902720118903');
+                        handleBarcodeLookup('4902720118903');
+                      }}
+                      className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
+                    >
+                      4902720118903 (牛乳)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcodeInput('3017620422003');
+                        handleBarcodeLookup('3017620422003');
+                      }}
+                      className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
+                    >
+                      3017620422003 (OpenFoodFacts実検索)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcodeInput('4999999999999');
+                        handleBarcodeLookup('4999999999999');
+                      }}
+                      className="px-2.5 py-1 bg-white border border-slate-200 hover:border-teal-500 rounded-lg font-mono cursor-pointer"
+                    >
+                      4999999999999 (未登録時の手入力)
+                    </button>
+                  </div>
+                )}
               </div>
 
               {cameraMode === 'barcode' && (
-                <div className="bg-slate-900 rounded-2xl p-4 space-y-2">
-                  <video
-                    ref={videoRef}
-                    playsInline
-                    muted
-                    className="w-full max-h-64 object-contain rounded-xl bg-black"
-                  />
-                  <p className="text-xs text-slate-300 text-center">
-                    バーコードをカメラ枠内にかざしてください
-                  </p>
+                <div className="bg-slate-900 rounded-2xl p-4 space-y-2.5">
+                  <div className="relative rounded-xl overflow-hidden bg-black">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className="w-full max-h-64 object-contain"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    >
+                      <div className="w-[72%] max-w-[260px] h-20 border-2 border-dashed border-teal-400/90 rounded-lg shadow-[0_0_0_9999px_rgba(15,23,42,0.3)]" />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 text-xs text-slate-300">
+                    <span>
+                      {continuousScan
+                        ? 'バーコードを次々にかざすとリストに自動追加されます（同じ商品は数量+1）'
+                        : 'バーコードをカメラ枠内にかざしてください'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="min-h-[36px] px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded-lg cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      スキャン終了
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1633,69 +1827,123 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 </div>
               )}
 
-              {barcodeItem && (
+              {expOcrNote && (
+                <div className="p-3 bg-slate-100 rounded-xl text-xs text-slate-700">
+                  {expOcrNote}
+                </div>
+              )}
+
+              {barcodeQueue.length > 0 && (
                 <div className="space-y-4">
-                  {/* Package Expiration OCR Trigger */}
-                  <div className="p-4 bg-white border border-slate-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="text-sm font-semibold text-slate-900">
-                        商品パッケージから賞味期限を読み取る
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        パッケージ裏面の期限印字を撮影/選択すると日付を自動入力します
-                      </div>
-                    </div>
-                    <label className="min-h-[42px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
-                      {expOcrLoading ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Camera className="w-4 h-4" />
-                      )}
-                      <span>{expOcrLoading ? '解析中...' : '期限印字を読み取る'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                      <label className="text-xs font-medium text-slate-600 whitespace-nowrap">
+                        購入店舗（任意）:
+                      </label>
                       <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        onChange={handlePackageExpirationUpload}
-                        className="hidden"
+                        type="text"
+                        value={barcodeStore}
+                        onChange={(e) => setBarcodeStore(e.target.value)}
+                        placeholder="例: スーパー・ドラッグストア"
+                        className="flex-1 min-h-[38px] px-3 py-1 bg-white border border-slate-300 rounded-lg text-xs sm:text-sm"
                       />
-                    </label>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBarcodeQueue([]);
+                        setBarcodeMessage(null);
+                        setExpOcrNote(null);
+                      }}
+                      className="min-h-[38px] px-3 py-1 text-xs font-medium text-slate-500 hover:text-rose-600 cursor-pointer whitespace-nowrap"
+                    >
+                      リストを空にする
+                    </button>
                   </div>
 
-                  {expOcrNote && (
-                    <div className="p-3 bg-slate-100 rounded-xl text-xs text-slate-700">
-                      {expOcrNote}
-                    </div>
-                  )}
+                  <div className="space-y-3">
+                    {barcodeQueue.map((item) => (
+                      <div key={item.tempId} className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+                          <span className="font-mono text-slate-500 tabular-nums">
+                            JAN: {item.barcode || '手入力'}
+                          </span>
+                          <label className="min-h-[34px] px-3 py-1 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                            {expOcrLoadingId === item.tempId ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Camera className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {expOcrLoadingId === item.tempId
+                                ? '解析中...'
+                                : 'この商品の期限印字OCR'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              onChange={(e) =>
+                                handlePackageExpirationUpload(item.tempId, e)
+                              }
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
 
-                  {renderItemRowEditor(
-                    barcodeItem,
-                    [barcodeItem],
-                    (updater) => {
-                      const next =
-                        typeof updater === 'function' ? updater([barcodeItem]) : updater;
-                      setBarcodeItem(next[0] || null);
-                    },
-                    true,
-                  )}
+                        {renderItemRowEditor(
+                          item,
+                          barcodeQueue,
+                          setBarcodeQueue as React.Dispatch<
+                            React.SetStateAction<OcrDraftItem[]>
+                          >,
+                          true,
+                          true,
+                        )}
+                      </div>
+                    ))}
+                  </div>
 
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <span className="text-sm text-slate-600 tabular-nums">
+                      登録対象:{' '}
+                      <strong className="text-slate-900">
+                        {barcodeQueue.filter((i) => i.name.trim()).length}品目
+                      </strong>
+                      {barcodeQueue.some((i) => i.totalPrice > 0) && (
+                        <span className="ml-2">
+                          (合計{' '}
+                          {formatMoney(
+                            barcodeQueue.reduce(
+                              (s, i) => s + (i.totalPrice || 0),
+                              0,
+                            ),
+                            txCurrency,
+                          )}
+                          )
+                        </span>
+                      )}
+                    </span>
                     <button
                       type="button"
                       disabled={submitting}
                       onClick={() =>
-                        handleSubmitBatch([barcodeItem], {
-                          storeName: 'バーコード登録',
+                        handleSubmitBatch(barcodeQueue, {
+                          storeName: barcodeStore.trim() || 'バーコード登録',
                           purchaseDate: new Date().toISOString().slice(0, 10),
-                          totalAmount: barcodeItem.totalPrice,
+                          totalAmount: barcodeQueue.reduce(
+                            (s, i) => s + (i.totalPrice || 0),
+                            0,
+                          ),
                           receiptVisibility: group?.defaultSharing.receipt || 'shared',
                           files: [],
-                          barcode: barcodeCode,
                         })
                       }
-                      className="min-h-[48px] px-6 py-2.5 bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold rounded-xl cursor-pointer"
+                      className="min-h-[48px] px-6 py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl cursor-pointer whitespace-nowrap"
                     >
-                      {submitting ? '登録中...' : 'この商品を登録する'}
+                      {submitting
+                        ? '登録中...'
+                        : `${barcodeQueue.filter((i) => i.name.trim()).length}件をまとめて登録する`}
                     </button>
                   </div>
                 </div>
@@ -1737,14 +1985,16 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                   購入品リスト（品名入力で自動分類）
                 </span>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleFillManualSample}
-                    className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-teal-700" />
-                    <span>サンプル入力</span>
-                  </button>
+                  {showDemoSamples && (
+                    <button
+                      type="button"
+                      onClick={handleFillManualSample}
+                      className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+                      <span>サンプル入力</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setManualItems([...manualItems, createEmptyDraft()])}

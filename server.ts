@@ -25,6 +25,7 @@ import {
   extractRestaurantBillLocally,
 } from './server/localOcr';
 import { classifyItemMultilingual } from './server/receiptParser';
+import { estimateShoppingItemPrice } from './server/priceEstimator';
 import { searchRecipesForInventory } from './server/recipeSearch';
 import {
   analyzeShoppingPredictions,
@@ -54,6 +55,7 @@ import {
   type StoredUser,
 } from './server/store';
 import { normalizeItemKey } from './src/utils/itemNormalization';
+import { estimatePriceFromHistoryLots } from './src/utils/priceHistoryMatcher';
 import type {
   AppLanguage,
   CategoryDef,
@@ -489,6 +491,36 @@ async function startServer() {
     res.json({ user: sanitizeUser(req.user!) });
   });
 
+  app.patch('/api/user/language', authenticate, (req: AuthedRequest, res) => {
+    const { language } = req.body as { language?: AppLanguage };
+    if (
+      language !== 'ja' &&
+      language !== 'en' &&
+      language !== 'zh' &&
+      language !== 'ko'
+    ) {
+      res.status(400).json({ error: '対応していない言語コードです。' });
+      return;
+    }
+
+    const store = loadStore();
+    const storedUser = store.users.find((u) => u.id === req.user!.id);
+    if (!storedUser) {
+      res.status(404).json({ error: 'ユーザーが見つかりません。' });
+      return;
+    }
+
+    storedUser.preferredLanguage = language;
+    if (storedUser.groupId) {
+      const group = store.groups.find((g) => g.id === storedUser.groupId);
+      if (group) {
+        group.language = language;
+      }
+    }
+    saveStore(store);
+    res.json({ user: sanitizeUser(storedUser), language });
+  });
+
   // --- Full Synced State ---
   app.get('/api/state', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
@@ -523,6 +555,28 @@ async function startServer() {
 
     const shoppingList = store.shoppingList
       .filter((s) => canAccessShoppingItem(user, s))
+      .map((s) => {
+        if (s.priceSource) return s;
+        const hist = estimatePriceFromHistoryLots({
+          itemName: s.itemName,
+          quantity: s.quantity,
+          unit: s.unit,
+          items,
+          receipts,
+          baseCurrency,
+          sourceItemId: s.sourceItemId,
+        });
+        if (!hist) return s;
+        return {
+          ...s,
+          estimatedUnitPrice: hist.estimatedUnitPrice,
+          estimatedTotalPrice: hist.estimatedTotalPrice,
+          priceCurrency: hist.priceCurrency,
+          priceSource: 'history' as const,
+          priceBasisLabel: hist.priceBasisLabel,
+          priceCheckedAt: s.updatedAt,
+        };
+      })
       .sort(
         (a, b) =>
           Number(a.checked) - Number(b.checked) ||
@@ -2432,7 +2486,7 @@ async function startServer() {
   });
 
   // --- Shopping List Routes (Personal & Shared) ---
-  app.post('/api/shopping-list', authenticate, (req: AuthedRequest, res) => {
+  app.post('/api/shopping-list', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const {
       itemName,
@@ -2442,6 +2496,8 @@ async function startServer() {
       note,
       visibility,
       sourceItemId,
+      clientOffline,
+      estimatedUnitPrice,
     } = req.body as {
       itemName?: string;
       quantity?: number;
@@ -2450,8 +2506,10 @@ async function startServer() {
       note?: string;
       visibility?: Visibility;
       sourceItemId?: string | null;
+      clientOffline?: boolean;
+      estimatedUnitPrice?: number | null;
     };
-    const cleanName = (itemName || '').trim();
+    const cleanName = (itemName || '').trim().slice(0, 80);
     if (!cleanName) {
       res.status(400).json({ error: '商品名を入力してください。' });
       return;
@@ -2471,15 +2529,52 @@ async function startServer() {
         : 'food';
 
     const store = loadStore();
+    const group = user.groupId
+      ? store.groups.find((g) => g.id === user.groupId) || null
+      : null;
+    const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+    const qty = roundQty(Number(quantity) > 0 ? Number(quantity) : 1);
+    const cleanUnit = (unit || '個').trim().slice(0, 16) || '個';
     const nowIso = new Date().toISOString();
+
+    let priceMeta;
+    if (
+      typeof estimatedUnitPrice === 'number' &&
+      Number.isFinite(estimatedUnitPrice) &&
+      estimatedUnitPrice >= 0
+    ) {
+      const unitP = roundMoneyForCurrency(estimatedUnitPrice, baseCurrency);
+      priceMeta = {
+        estimatedUnitPrice: unitP,
+        estimatedTotalPrice: roundMoneyForCurrency(unitP * qty, baseCurrency),
+        priceCurrency: baseCurrency,
+        priceSource: 'manual' as const,
+        priceBasisLabel: '手動入力',
+        priceCheckedAt: nowIso,
+      };
+    } else {
+      priceMeta = await estimateShoppingItemPrice({
+        user,
+        group,
+        itemName: cleanName,
+        quantity: qty,
+        unit: cleanUnit,
+        categoryKind: validKind,
+        items: store.items,
+        receipts: store.receipts,
+        sourceItemId,
+        clientOffline: Boolean(clientOffline),
+      });
+    }
+
     const newItem: ShoppingListItem = {
       id: `shop-${crypto.randomBytes(6).toString('hex')}`,
       groupId: user.groupId || user.id,
       ownerId: user.id,
       ownerName: user.name,
-      itemName: cleanName.slice(0, 80),
-      quantity: roundQty(Number(quantity) > 0 ? Number(quantity) : 1),
-      unit: (unit || '個').trim().slice(0, 16),
+      itemName: cleanName,
+      quantity: qty,
+      unit: cleanUnit,
       categoryKind: validKind,
       note: (note || '').trim().slice(0, 140),
       visibility: vis,
@@ -2488,6 +2583,12 @@ async function startServer() {
       checkedByUserName: null,
       checkedAt: null,
       sourceItemId: sourceItemId || null,
+      estimatedUnitPrice: priceMeta.estimatedUnitPrice,
+      estimatedTotalPrice: priceMeta.estimatedTotalPrice,
+      priceCurrency: priceMeta.priceCurrency,
+      priceSource: priceMeta.priceSource,
+      priceBasisLabel: priceMeta.priceBasisLabel,
+      priceCheckedAt: priceMeta.priceCheckedAt,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -2503,7 +2604,7 @@ async function startServer() {
     res.status(201).json({ item: newItem });
   });
 
-  app.patch('/api/shopping-list/:id', authenticate, (req: AuthedRequest, res) => {
+  app.patch('/api/shopping-list/:id', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
     const store = loadStore();
     const item = store.shoppingList.find((s) => s.id === req.params.id);
@@ -2512,17 +2613,45 @@ async function startServer() {
       return;
     }
 
-    const { itemName, quantity, unit, categoryKind, note, checked, visibility } =
-      req.body as Partial<ShoppingListItem>;
+    const group = user.groupId
+      ? store.groups.find((g) => g.id === user.groupId) || null
+      : null;
+    const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
+
+    const {
+      itemName,
+      quantity,
+      unit,
+      categoryKind,
+      note,
+      checked,
+      visibility,
+      estimatedUnitPrice,
+    } = req.body as Partial<ShoppingListItem>;
+
+    let nameOrUnitChanged = false;
+    let qtyChanged = false;
 
     if (typeof itemName === 'string' && itemName.trim()) {
-      item.itemName = itemName.trim().slice(0, 80);
+      const nextName = itemName.trim().slice(0, 80);
+      if (nextName !== item.itemName) {
+        item.itemName = nextName;
+        nameOrUnitChanged = true;
+      }
     }
     if (typeof quantity === 'number' && quantity > 0) {
-      item.quantity = roundQty(quantity);
+      const nextQty = roundQty(quantity);
+      if (nextQty !== item.quantity) {
+        item.quantity = nextQty;
+        qtyChanged = true;
+      }
     }
     if (typeof unit === 'string' && unit.trim()) {
-      item.unit = unit.trim().slice(0, 16);
+      const nextUnit = unit.trim().slice(0, 16);
+      if (nextUnit !== item.unit) {
+        item.unit = nextUnit;
+        nameOrUnitChanged = true;
+      }
     }
     if (
       categoryKind === 'food' ||
@@ -2536,6 +2665,49 @@ async function startServer() {
       item.note = note.trim().slice(0, 140);
     }
     const nowIso = new Date().toISOString();
+
+    if (
+      typeof estimatedUnitPrice === 'number' &&
+      Number.isFinite(estimatedUnitPrice) &&
+      estimatedUnitPrice >= 0
+    ) {
+      const unitP = roundMoneyForCurrency(estimatedUnitPrice, baseCurrency);
+      item.estimatedUnitPrice = unitP;
+      item.estimatedTotalPrice = roundMoneyForCurrency(unitP * item.quantity, baseCurrency);
+      item.priceCurrency = baseCurrency;
+      item.priceSource = 'manual';
+      item.priceBasisLabel = '手動入力';
+      item.priceCheckedAt = nowIso;
+    } else if (nameOrUnitChanged) {
+      const reestimated = await estimateShoppingItemPrice({
+        user,
+        group,
+        itemName: item.itemName,
+        quantity: item.quantity,
+        unit: item.unit,
+        categoryKind: item.categoryKind,
+        items: store.items,
+        receipts: store.receipts,
+        sourceItemId: item.sourceItemId,
+      });
+      item.estimatedUnitPrice = reestimated.estimatedUnitPrice;
+      item.estimatedTotalPrice = reestimated.estimatedTotalPrice;
+      item.priceCurrency = reestimated.priceCurrency;
+      item.priceSource = reestimated.priceSource;
+      item.priceBasisLabel = reestimated.priceBasisLabel;
+      item.priceCheckedAt = reestimated.priceCheckedAt;
+    } else if (
+      qtyChanged &&
+      typeof item.estimatedUnitPrice === 'number' &&
+      Number.isFinite(item.estimatedUnitPrice)
+    ) {
+      const cur = item.priceCurrency || baseCurrency;
+      item.estimatedTotalPrice = roundMoneyForCurrency(
+        item.estimatedUnitPrice * item.quantity,
+        cur,
+      );
+    }
+
     if (typeof checked === 'boolean') {
       const wasChecked = item.checked;
       item.checked = checked;
@@ -2584,6 +2756,75 @@ async function startServer() {
     }
     res.json({ item });
   });
+
+  app.post(
+    '/api/shopping-list/estimate-prices',
+    authenticate,
+    async (req: AuthedRequest, res) => {
+      const user = req.user!;
+      const { ids, forceRefresh, clientOffline } = req.body as {
+        ids?: string[];
+        forceRefresh?: boolean;
+        clientOffline?: boolean;
+      };
+      const store = loadStore();
+      const group = user.groupId
+        ? store.groups.find((g) => g.id === user.groupId) || null
+        : null;
+
+      const idFilter = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+      const targets = store.shoppingList.filter((s) => {
+        if (!canAccessShoppingItem(user, s)) return false;
+        if (idFilter) return idFilter.has(s.id);
+        return (
+          Boolean(forceRefresh) ||
+          s.priceSource === 'unavailable' ||
+          !s.priceSource ||
+          s.estimatedTotalPrice == null
+        );
+      });
+
+      const updatedItems: ShoppingListItem[] = [];
+      for (let i = 0; i < targets.length; i += 3) {
+        const batch = targets.slice(i, i + 3);
+        await Promise.all(
+          batch.map(async (item) => {
+            const meta = await estimateShoppingItemPrice({
+              user,
+              group,
+              itemName: item.itemName,
+              quantity: item.quantity,
+              unit: item.unit,
+              categoryKind: item.categoryKind,
+              items: store.items,
+              receipts: store.receipts,
+              sourceItemId: item.sourceItemId,
+              clientOffline: Boolean(clientOffline),
+            });
+            item.estimatedUnitPrice = meta.estimatedUnitPrice;
+            item.estimatedTotalPrice = meta.estimatedTotalPrice;
+            item.priceCurrency = meta.priceCurrency;
+            item.priceSource = meta.priceSource;
+            item.priceBasisLabel = meta.priceBasisLabel;
+            item.priceCheckedAt = meta.priceCheckedAt;
+            item.updatedAt = meta.priceCheckedAt;
+            updatedItems.push(item);
+          }),
+        );
+      }
+
+      if (updatedItems.length > 0) {
+        saveStore(store);
+        if (user.groupId) {
+          broadcastToGroup(user.groupId, { type: 'shopping:updated' });
+        } else {
+          broadcastToUser(user.id, { type: 'shopping:updated' });
+        }
+      }
+
+      res.json({ updatedItems });
+    },
+  );
 
   app.post(
     '/api/shopping-list/suggestions/dismiss',
@@ -2872,19 +3113,25 @@ async function startServer() {
     },
   );
 
-  // --- Expiring & Active Inventory Recipe Search (Kurashiru + International Cuisines) ---
+  // --- Expiring & Active Inventory Recipe Search (Multi-source + Translation) ---
   app.post('/api/recipes/search', authenticate, async (req: AuthedRequest, res) => {
     const user = req.user!;
-    const { ingredients, cuisine, keyword } = req.body as {
+    const { ingredients, cuisine, keyword, targetLanguage } = req.body as {
       ingredients?: string[];
       cuisine?: RecipeCuisineCode;
       keyword?: string;
+      targetLanguage?: AppLanguage;
     };
 
     const store = loadStore();
     const group = user.groupId
       ? store.groups.find((g) => g.id === user.groupId) || null
       : null;
+
+    const resolvedLang: AppLanguage =
+      targetLanguage && ['ja', 'en', 'zh', 'ko'].includes(targetLanguage)
+        ? targetLanguage
+        : user.preferredLanguage || group?.language || 'ja';
 
     const visibleFoodItems = store.items.filter(
       (item) =>
@@ -2920,6 +3167,7 @@ async function startServer() {
         ingredients: selectedIngredients,
         cuisine: cuisine || 'all',
         keyword: typeof keyword === 'string' ? keyword : undefined,
+        targetLanguage: resolvedLang,
         inventoryItems: visibleFoodItems,
         expiringItemNames,
       });

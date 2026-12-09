@@ -18,6 +18,7 @@ import {
 import { api, formatMoney, formatQuantity } from '../api';
 import { getMessages } from '../i18n';
 import type {
+  AppLanguage,
   CategoryDef,
   CurrencyCode,
   FamilyGroup,
@@ -32,6 +33,7 @@ import {
 import { ItemIcon } from './ItemIcon';
 
 interface InventoryViewProps {
+  appLanguage?: AppLanguage;
   user: UserProfile;
   group: FamilyGroup | null;
   categories: CategoryDef[];
@@ -61,6 +63,7 @@ function formatRelativeTime(iso: string): string {
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
+  appLanguage,
   user,
   group,
   categories,
@@ -96,7 +99,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   } | null>(null);
 
   const baseCurrency: CurrencyCode = group?.baseCurrency || 'JPY';
-  const t = getMessages(group?.language);
+  const t = getMessages(appLanguage || group?.language);
 
   const trackedItems = useMemo(
     () => items.filter((item) => item.trackInventory),

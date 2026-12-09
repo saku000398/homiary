@@ -256,52 +256,113 @@ export function detectCurrencyFromText(
 interface AmountToken {
   value: number;
   pos: number;
+  endPos: number;
   raw: string;
+  hasCurrencyMarker: boolean;
+  hasStarMarker: boolean;
+  hasDecimal: boolean;
+}
+
+function maskWithSpaces(input: string, re: RegExp): string {
+  return input.replace(re, (m) => ' '.repeat(m.length));
 }
 
 function parseAmountTokens(text: string): AmountToken[] {
   let masked = normalizeFullWidthChars(text);
-  masked = masked.replace(/t\s*\d{10,14}/gi, ' ');
-  masked = masked.replace(/(?:^|\s)\d{4,8}\s*\*/g, ' ');
-  masked = masked.replace(/\d+(?:-\d+){2,}/g, ' ');
-  masked = masked.replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g, ' ');
-  masked = masked.replace(/\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g, ' ');
-  masked = masked.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, ' ');
-  masked = masked.replace(/\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?/gi, ' ');
-  masked = masked.replace(/\d{2,4}-\d{2,4}-\d{3,4}/g, ' ');
-  masked = masked.replace(/\b(?:no\.?|責|tel|fax|pos|store\s*no\.?)\s*[:.]?\s*\d+\b/gi, ' ');
-  masked = masked.replace(/\d{7,}/g, ' ');
+  // Mask tokens using equal-length spaces so character indices match the original string!
+  masked = maskWithSpaces(masked, /t\s*\d{10,14}/gi);
+  masked = maskWithSpaces(masked, /(?:^|\s)#?\d{4,8}\s*[*_]/g);
+  masked = maskWithSpaces(masked, /〒\s*\d{3}-?\d{4}/g);
+  masked = maskWithSpaces(
+    masked,
+    /\d+\s*(?:丁目|番地?|号室?|階)\s*(?:\d+[-\d]*)?/g,
+  );
+  masked = maskWithSpaces(
+    masked,
+    /(?<=(?:都|府|県|市|区|郡|町|村)[^¥\\$\d\n産製]{0,14})(?<!¥|\\|\$)\d+(?:-\d+)*/g,
+  );
+  masked = maskWithSpaces(masked, /\d+(?:-\d+){2,}/g);
+  masked = maskWithSpaces(masked, /\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g);
+  masked = maskWithSpaces(masked, /\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g);
+  masked = maskWithSpaces(masked, /\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g);
+  masked = maskWithSpaces(
+    masked,
+    /\d{1,2}\s*時(?:\s*\d{1,2}\s*分?)?/g,
+  );
+  masked = maskWithSpaces(
+    masked,
+    /\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?/gi,
+  );
+  masked = maskWithSpaces(masked, /\d{2,4}[-.\s]\d{2,4}[-.\s]\d{3,4}/g);
+  masked = maskWithSpaces(
+    masked,
+    /\b(?:no\.?|責|tel|fax|pos|store\s*no\.?|reg\.?\s*no\.?)\s*[:.;#!]?\s*\d+\b/gi,
+  );
+  masked = maskWithSpaces(
+    masked,
+    /\d+(?:\.\d+)?\s*(?:%|％|倍|pt\b|ポイント)/gi,
+  );
+  masked = maskWithSpaces(masked, /(?<!\d)\d+\s*p(?=\s|$)/gi);
+  masked = maskWithSpaces(masked, /\d{7,}/g);
 
   const results: AmountToken[] = [];
-  // Include '\\' because Tesseract often reads Japanese '¥' as backslash '\'
+  // Include '\\' and OCR-misread 'y'/'Y' before digits (common Tesseract misread of '¥'), plus trailing '-' (e.g. "￥48-")
   const re =
-    /(-?)\s*(?:[¥\\$€£₩฿]|rm|rp|s\$|a\$|nt\$|us\$)?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\.(\d{1,2}))?(?:\s*(?:円|원|元|rm))?/gi;
+    /(-?)\s*(?:([¥\\$€£₩฿]|rm|rp|s\$|a\$|nt\$|us\$)|(?<=^|\s|\*|-)([yY])(?=\d))?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\.(\d{1,2}))?(?:\s*(円|원|元|rm))?(-?)(?!\d)/gi;
 
   let m: RegExpExecArray | null;
   while ((m = re.exec(masked)) !== null) {
-    const sign = m[1] === '-' ? -1 : 1;
-    const rawNum = m[2];
+    const sign = m[1] === '-' || m[7] === '-' ? -1 : 1;
+    const prefixSym = m[2] || m[3] || '';
+    const rawNum = m[4];
+    const decPart = m[5];
+    const suffixSym = m[6] || '';
     const intPart = /^\d{1,3}(?:\.\d{3})+$/.test(rawNum)
       ? rawNum.replace(/\./g, '')
       : rawNum.replace(/,/g, '');
-    const decPart = m[3];
     const rawFull = m[0].trim();
+    const leadWs = m[0].length - m[0].trimStart().length;
+    const actualStart = m.index + leadWs;
     const endIdx = m.index + m[0].length;
     const after = masked.slice(endIdx);
-    if (after.startsWith('%')) continue;
+    if (after.startsWith('%') || after.startsWith('％')) continue;
+    // Reject digits glued immediately to ASCII letters (e.g. "93oB", "20M10", except decimals/currency/time)
+    if (!decPart && !suffixSym && /^[a-z]/i.test(after) && !/^(am|pm|ph)\b/i.test(after)) {
+      continue;
+    }
     if (
-      /^\s*(ml|l|g|kg|cc|個|点|枚|本|玉|袋|名|階|丁目|番地|号)/i.test(after)
+      /^\s*(ml|l|g|kg|cc|個|点|枚|本|玉|袋|名|階|丁目|番地|号|倍|pt\b|ポイント)/i.test(
+        after,
+      )
     ) {
       continue;
     }
-    const before = m.index > 0 ? masked[m.index - 1] : '';
+    const before = actualStart > 0 ? masked[actualStart - 1] : '';
+    const before2 =
+      actualStart > 1
+        ? masked.slice(Math.max(0, actualStart - 2), actualStart)
+        : '';
     if (before === '@') continue;
+    // Skip letter-prefixed codes like "T418000" or "B504" unless currency symbol matched
+    if (!prefixSym && /[a-z]/i.test(before)) continue;
 
     const val =
       sign * Number(decPart ? `${intPart}.${decPart}` : intPart);
     if (!Number.isFinite(val) || Math.abs(val) > 100_000_000) continue;
 
-    results.push({ value: val, pos: m.index, raw: rawFull });
+    const hasCurrencyMarker = Boolean(prefixSym || suffixSym);
+    const hasStarMarker =
+      before === '*' || before === '※' || /\*\s*$/.test(before2);
+
+    results.push({
+      value: val,
+      pos: actualStart,
+      endPos: endIdx,
+      raw: rawFull,
+      hasCurrencyMarker,
+      hasStarMarker,
+      hasDecimal: Boolean(decPart),
+    });
   }
   return results;
 }
@@ -429,6 +490,19 @@ export function parseDateFromLines(
   return null;
 }
 
+function isOcrNoiseFragment(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+  const tokens = clean.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 4) {
+    const singleChars = tokens.filter((t) => t.length === 1).length;
+    if (singleChars / tokens.length >= 0.5) return true;
+  }
+  const noiseSyms = (clean.match(/[|｜_=~^<>{}[\]!?;:]/g) || []).length;
+  if (noiseSyms >= 3 && noiseSyms / clean.length > 0.22) return true;
+  return false;
+}
+
 function parseStoreName(
   lines: string[],
   model: LearnedReceiptModel,
@@ -436,7 +510,7 @@ function parseStoreName(
   const { storeBadTokens, storeGoodSuffixes } = model.keywords;
   let bestLine = '';
   let bestScore = -999;
-  const topLimit = Math.max(3, Math.min(10, Math.floor(lines.length * 0.45)));
+  const topLimit = Math.max(3, Math.min(8, Math.floor(lines.length * 0.45)));
 
   for (let idx = 0; idx < Math.min(lines.length, topLimit); idx++) {
     let clean = normalizeFullWidthChars(lines[idx]).trim();
@@ -457,8 +531,16 @@ function parseStoreName(
     }
     if (/^[\d\W_]+$/.test(clean)) continue;
     if (/^\*{2,}|^={2,}|^-{2,}/.test(clean)) continue;
+    if (isOcrNoiseFragment(clean)) continue;
+    // Skip lines that look like item lines (prices, SKU codes, quantities)
+    if (
+      /^#?\d{3,6}[_*\s]/.test(clean) ||
+      /(?:[*¥\\]\s*\d{2,6}|\s+\d{2,5}[軽※*]?)$/.test(clean)
+    ) {
+      continue;
+    }
     if (/\b(tel|fax|roc|gst|sst|date|time|cashier)\b/.test(low)) continue;
-    if (/電話|登録番号|事業者|領収証|領収書|レシート|〒\d{3}/.test(clean)) {
+    if (/電話|登録番号|事業者|領収証|領収書|レシート|〒\d{3}|営業時間|お問い?合わ?せ|軽減税率/.test(clean)) {
       continue;
     }
     if (/\d{4}年\d{1,2}月\d{1,2}日|\d{2}\/\d{2}\/\d{2,4}/.test(clean)) continue;
@@ -467,6 +549,7 @@ function parseStoreName(
     const clsScores = scoreLineClass(clean, model);
     sc += (clsScores.store || 0) * 0.5;
     sc -= (clsScores.meta || 0) * 0.8;
+    sc -= (clsScores.item || 0) * 0.7;
 
     for (const bad of storeBadTokens) {
       if (low.includes(bad)) sc -= 6.0;
@@ -501,7 +584,7 @@ function parseStoreName(
       sc -= 6.0;
     }
     if (/(県|市|区|町|丁目|番地|\d+-\d+-\d+)/.test(clean) && idx > 0) {
-      sc -= 4.5;
+      sc -= 5.5;
     }
     if (
       idx === 0 &&
@@ -520,7 +603,7 @@ function parseStoreName(
     }
   }
 
-  return bestLine || lines[0]?.trim() || '店舗名未検出';
+  return bestLine || '店舗名未検出';
 }
 
 function parseTotalAmount(
@@ -531,6 +614,7 @@ function parseTotalAmount(
   const { totalPositive, totalStrongExact, totalExclude } = model.keywords;
   const decimalCurrency = currency !== 'JPY' && currency !== 'KRW';
   const candidates: { score: number; value: number }[] = [];
+  const paymentFallbacks: number[] = [];
   const n = lines.length;
   let inTaxSummary = false;
 
@@ -540,13 +624,18 @@ function parseTotalAmount(
 
     if (
       idx > n * 0.45 &&
-      /お買上明細は上記|利用期限|本クーポン|クーポ[ンボ]|goods sold|thank you|please come again|ポイント情報印字/.test(
+      /お買上明細は上記|利用期限|本クーポン|クーポン発券|goods sold|thank you|please come again|ポイント情報印字|返品可能|返品交換|会員ラング|会員ランク|ご利用控え|お客様控え/.test(
         low,
       )
     ) {
       break;
     }
-    if (/合計獲得|獲得ポイント|kembali|tunai|円引/.test(low)) {
+    // Never confuse points, rewards, transaction IDs, or item counts with monetary total
+    if (
+      /合計獲得|獲得ポイント|付与ポイント|累計ポイント|今回お買上げ?ポイント|利用可能ポイント|[ポボホ][イィ][ンソッ][トド]|pt\b|マイル|kembali|tunai|円引|点数|買上点|取引通|端末識別|承認番号|会員番号|仮要番号/.test(
+        low,
+      )
+    ) {
       continue;
     }
     if (/gst summary|tax summary|gst analysis|tax code\s*%/.test(low)) {
@@ -559,6 +648,22 @@ function parseTotalAmount(
         /\d+\.\d{2}\s+\d+\.\d{2}/.test(low))
     ) {
       continue;
+    }
+
+    // Track confirmed electronic/card payment amounts as fallback when total line OCR is garbled
+    if (
+      idx >= Math.floor(n * 0.35) &&
+      /(?:paypay|楽天ペイ|d払い|au\s*pay|クレジット|電子マネー|取引金額|支払金額)/i.test(
+        low,
+      ) &&
+      !/お預|お釣|釣銭/.test(low)
+    ) {
+      const payAmts = parseAmountTokens(line).filter(
+        (a) => a.value > 0 && (a.hasCurrencyMarker || !decimalCurrency || a.hasDecimal),
+      );
+      if (payAmts.length > 0) {
+        paymentFallbacks.push(payAmts[payAmts.length - 1].value);
+      }
     }
 
     const clsScores = scoreLineClass(line, model);
@@ -592,6 +697,7 @@ function parseTotalAmount(
             low.includes('計点') ||
             low.includes('外税計') ||
             low.includes('税合計') ||
+            low.includes('税計') ||
             low.includes('会計伝票'))
         ) {
           continue;
@@ -640,11 +746,11 @@ function parseTotalAmount(
     }
 
     if (
-      /^(お買上合計|合計|総合計|ご請求|料金計|grand total|total amount|total\s*:|total\s*\(rm\)|total\s+amt\s+payable)/.test(
+      /^(お買上合計|お買上計|合計|合言[十寺]|総合計|ご請求|料金計|決済合計|grand total|total amount|total\s*:|total\s*\(rm\)|total\s+amt\s+payable)/.test(
         low,
       )
     ) {
-      baseSc += 4.0;
+      baseSc += 4.5;
     }
 
     if (usedNext) baseSc -= 0.5;
@@ -658,7 +764,7 @@ function parseTotalAmount(
       if (afterAmts.length > 0) {
         if (decimalCurrency) {
           chosen =
-            afterAmts.find((a) => a.raw.includes('.')) || afterAmts[0];
+            afterAmts.find((a) => a.hasDecimal) || afterAmts[0];
         } else {
           chosen = afterAmts[0];
         }
@@ -666,7 +772,7 @@ function parseTotalAmount(
     }
     if (!chosen) {
       if (decimalCurrency) {
-        const decAmts = positiveAmts.filter((a) => a.raw.includes('.'));
+        const decAmts = positiveAmts.filter((a) => a.hasDecimal);
         chosen =
           decAmts.length > 0
             ? decAmts[decAmts.length - 1]
@@ -676,8 +782,9 @@ function parseTotalAmount(
       }
     }
 
+    if (chosen.hasCurrencyMarker) baseSc += 1.5;
     if (decimalCurrency) {
-      if (chosen.raw.includes('.')) baseSc += 2.5;
+      if (chosen.hasDecimal) baseSc += 2.5;
       else baseSc -= 4.5;
     }
 
@@ -693,17 +800,28 @@ function parseTotalAmount(
     return roundMoneyForCurrency(candidates[0].value, currency);
   }
 
+  if (paymentFallbacks.length > 0) {
+    return roundMoneyForCurrency(
+      paymentFallbacks[paymentFallbacks.length - 1],
+      currency,
+    );
+  }
+
   // Fallback (stop at coupon/footer lines)
   const fallbackVals: number[] = [];
   for (const line of lines.slice(Math.floor(n * 0.55))) {
     const low = compactCjkSpaces(normalizeFullWidthChars(line)).toLowerCase();
-    if (/お買上明細は上記|利用期限|本クーポン|クーポ[ンボ]|ポイント情報|goods sold|thank you/.test(low)) {
+    if (/お買上明細は上記|利用期限|本クーポン|クーポン発券|ポイント情報|goods sold|thank you/.test(low)) {
       break;
     }
-    if (/円引|合計獲得|kembali|tunai/.test(low)) continue;
+    if (/円引|合計獲得|[ポボホ][イィ][ンソッ][トド]|kembali|tunai/.test(low)) continue;
     if (totalExclude.some((ex) => containsKeyword(low, ex))) continue;
     for (const tok of parseAmountTokens(line)) {
-      if (tok.value > 0 && (!decimalCurrency || tok.raw.includes('.'))) {
+      if (tok.value > 0 && (!decimalCurrency || tok.hasDecimal)) {
+        // Avoid treating unprefixed 4-digit year numbers (e.g. 2026) as monetary total in fallback
+        if (!tok.hasCurrencyMarker && !tok.raw.includes(',') && tok.value >= 2018 && tok.value <= 2036) {
+          continue;
+        }
         fallbackVals.push(tok.value);
       }
     }
@@ -722,6 +840,170 @@ interface ParsedItemLine {
   isDiscount: boolean;
 }
 
+const SINGLE_KANJI_PRODUCTS = new Set([
+  '水',
+  '茶',
+  '米',
+  '卵',
+  '酒',
+  '餅',
+  '梨',
+  '柿',
+  '栗',
+  '苺',
+  '鮭',
+  '鯖',
+  '鯵',
+  '鰯',
+  '鯛',
+  '蛸',
+  '蟹',
+  '豚',
+  '牛',
+  '鶏',
+  '葱',
+  '芋',
+  '豆',
+  '麦',
+  '魚',
+  '肉',
+  '塩',
+  '酢',
+  '氷',
+]);
+
+function isAddressOrContactLine(line: string, low: string): boolean {
+  if (/〒\s*\d{3}/.test(line)) return true;
+  if (
+    /(北海道|東京都|大阪府|京都府|.{1,3}県)\s*[^¥\\\d\n]{1,12}(市|区|郡|町|村)/.test(
+      line,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(.{1,5}(?:市|区).{0,10}(?:町|丁目|番地|番|号)|丁目\d|\d+番地|\d+号室|北館|南館|東館|西館|ららぽーと|キャンパスシティ)/.test(
+      line,
+    ) &&
+    !/[¥\\]\s*\d{2,}/.test(line)
+  ) {
+    return true;
+  }
+  if (
+    /\b(no\.?\s*\d+|jalan|bandar|taman|lorong|ave|avenue|street|road|blvd|floor|suite|email|roc)\b/.test(
+      low,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /電話|ﾌﾘｰﾀﾞｲﾔﾙ|フリーダイヤル|0120-|0570-|0800-|\btel\b|\bfax\b|相談室|お問い?合わ?せ|営業時間|年中無休|ホームページ|アンケート/.test(
+      low,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isNonProductMetaLine(
+  line: string,
+  low: string,
+  exclKw: string[],
+  totalPositive: string[],
+  discount: string[],
+): boolean {
+  for (const ex of exclKw) {
+    // Allow plastic shopping bags ('レジ袋') while rejecting register IDs ('レジNo', 'レジN o', 'レジ担当')
+    if (ex === 'レジ') {
+      if (
+        /レジ\s*(?:n\s*o|#|担当|係|精算|通|機|\d)|^レジ$/i.test(low)
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (
+      containsKeyword(low, ex) &&
+      !discount.some((d) => containsKeyword(low, d))
+    ) {
+      return true;
+    }
+  }
+  if (
+    totalPositive.some((p) => containsKeyword(low, p)) &&
+    !/^\*/.test(line)
+  ) {
+    return true;
+  }
+  if (
+    /消費税|内消費税|内税|外税|ガソリン税|軽油引取税|酒税|入湯税|^\(?内[^\s\d]{1,12}税|対象額|対象\s*[¥\\\d]|課税|非課税|軽減税率|は軽減|お預り|お釣|釣銭|つり銭|合計\s*[¥\\\d]|合言[十寺]|中計|決済合計|支払合計|お支払額|subtotal|grand total|total amount|cash\s+[\d.]+|change\s+[\d.]+/.test(
+      low,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /^\d{4}\s*年\d{1,2}\s*月\d{1,2}\s*日|入庫日時|出庫日時|入店時間|退店時間|発行日時|取引[^\s]{0,6}|お取扱|\bdate\b|\bpos\b|\bstore\s*no|\btax\s*id|\biban\b|mastercard|登録番号|事業者|インボイス|(?:登録|事業者|管理|承認|端末|伝票|会員|アンケート|整理|仮|照会|受付|レシート)[番温]?号|従業員|利用可能|[ポボホ][イィ][ンソッ][トド]|付与|累計|今回お買上|合計獲得|ゴールド会員|会員ラン[クグ]|商品券|プレゼント|アンケート|抽選|バーコード|コード決済|\bwaon\b|\bnanaco\b|\bquicpay\b|\bedy\b|^[a-z]?(?:外|内)\d+%|\d+%\s*対象|^\s*\d+\s*,\s*[a-z\s]+\d*\s*,?$|返品|開封|利用期限|クーポン券|引換券|から.*(?:致し|いたし|値下げ)|^(?:品名|商品名|単価|数量|金額|内訳|明細|description|item|qty|price|amount)(?:\s+(?:品名|商品名|単価|数量|金額|description|qty|price|amount))*$/i.test(
+      low,
+    )
+  ) {
+    return true;
+  }
+  if (isAddressOrContactLine(line, low)) {
+    return true;
+  }
+  if (isOcrNoiseFragment(line)) {
+    return true;
+  }
+  return false;
+}
+
+function isPlausibleProductName(name: string): boolean {
+  const clean = name.trim();
+  if (!clean) return false;
+  // Must use Unicode-aware punctuation/symbol classes so pure Japanese/CJK names are not matched by ASCII \W
+  if (/^[\d\s\p{P}\p{S}_]+$/u.test(clean)) return false;
+  if (isOcrNoiseFragment(clean)) return false;
+
+  // Reject colon-terminated metadata labels (e.g. "リサード:", "取引通導:")
+  if (/[:：]\s*$/.test(clean)) return false;
+
+  // Single-character names: only allow known 1-kanji consumables/foods
+  if (clean.length === 1) {
+    return SINGLE_KANJI_PRODUCTS.has(clean);
+  }
+
+  // Reject alphanumeric tracking/ID/gibberish codes (e.g., "a8zx", "d070", "p03")
+  if (/^[a-z0-9_-]{2,8}$/i.test(clean) && /\d/.test(clean)) {
+    return false;
+  }
+
+  // Reject stray lone lowercase ASCII token before CJK noise (e.g. "j 間且生図こ2026和")
+  if (/^[a-z]\s+[\u3040-\u9fff]/.test(clean)) {
+    return false;
+  }
+
+  // Require at least one coherent CJK word (2+ chars) or Latin word (3+ letters) or 1-kanji match
+  const hasCjkWord =
+    /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]{2,}/.test(clean);
+  const hasLatinWord = /[a-zA-Z]{3,}/.test(clean);
+  if (!hasCjkWord && !hasLatinWord) {
+    return false;
+  }
+
+  // Reject if name still starts/consists of tax/total/meta keywords
+  if (
+    /^(?:\(?\d+%|税|小計|中計|合計|合言[十寺]|総計|対象|外税|内税|商品代|お預|お釣|ポイント|ボイント|ポイツト|クーポン|値引|割引|現金|クレジット|paypay|登録番号|電話|住所|営業時間|取引)/i.test(
+      clean,
+    )
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 function parseItemLines(
   lines: string[],
   currency: CurrencyCode,
@@ -736,6 +1018,8 @@ function parseItemLines(
       ...nonItemLines,
       ...paymentMeta,
       '楽天ペイ',
+      'd払い',
+      'aupay',
       'ペイ',
       '支払',
       '商品代',
@@ -750,6 +1034,22 @@ function parseItemLines(
   const items: ParsedItemLine[] = [];
   let pendingName: string | null = null;
   let reachedFooter = false;
+  let headerEnded = false;
+  let totalDiscounts = 0;
+
+  // Pre-scan discount/rebate amounts so valid pre-discount items are not rejected by post-discount total
+  for (const rawLine of lines) {
+    const ln = compactCjkSpaces(normalizeFullWidthChars(rawLine)).trim();
+    const lowLn = ln.toLowerCase();
+    if (
+      discount.some((d) => containsKeyword(lowLn, d)) ||
+      /無料|円引|\d+%\s*引/.test(lowLn)
+    ) {
+      for (const tok of parseAmountTokens(ln)) {
+        if (tok.value < 0) totalDiscounts += Math.abs(tok.value);
+      }
+    }
+  }
 
   for (let idx = 0; idx < lines.length; idx++) {
     if (reachedFooter) break;
@@ -757,10 +1057,18 @@ function parseItemLines(
     if (!line) continue;
     const low = line.toLowerCase();
 
+    if (
+      /\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日|\d{1,2}:\d{2}|登録番号|事業者/.test(
+        low,
+      )
+    ) {
+      headerEnded = true;
+    }
+
     // Hard stop when receipt footer / payment / coupon block begins
     if (
       items.length > 0 &&
-      /お買上明細は上記|thank you|please come again|goods sold|approval code|visa card|mastercard|gst summary|tax summary|利用期限|クーポン/.test(
+      /お買上明細は上記|thank you|please come again|goods sold|approval code|visa card|mastercard|gst summary|tax summary|利用期限|本クーポン|クーポン発券|今回お買上げ?ポイント|利用可能[ポボ][イィ][ンソ][トド]|ポイント明細|会員番号|会員ラン[クグ]|お客様控え|ご利用控え|クレジットカードご利用|返品交換サービス|返品可能/.test(
         low,
       )
     ) {
@@ -768,47 +1076,35 @@ function parseItemLines(
       break;
     }
 
-    let isTotalOrMeta = false;
-    for (const ex of exclKw) {
-      if (
-        containsKeyword(low, ex) &&
-        !discount.some((d) => containsKeyword(low, d))
-      ) {
-        isTotalOrMeta = true;
-        break;
-      }
-    }
-    if (
-      totalPositive.some((p) => containsKeyword(low, p)) &&
-      !/^\*/.test(line)
-    ) {
-      isTotalOrMeta = true;
-    }
-    if (
-      /消費税|内消費税|対象額|お預り|お釣|合計\s*[¥\\\d]|subtotal|grand total|total amount|cash\s+[\d.]+|change\s+[\d.]+/.test(
+    // Check discount/freebie lines explicitly so they never leak in as purchased products
+    const isExplicitDiscountLine =
+      discount.some((d) => containsKeyword(low, d)) ||
+      /^\*{2}\s*値引|\d+円引|\d+%\s*引|割引\s*[-−¥\\y]|無料\s*[@×\d\-]/.test(
         low,
-      )
-    ) {
-      isTotalOrMeta = true;
-    }
-    if (
-      /^\d{4}\s*年\d{1,2}\s*月\d{1,2}\s*日|\bdate\b|\btel\b|\bfax\b|\bpos\b|\bstore\s*no|\btax\s*id|\biban\b|mastercard|登録番号|事業者|会員番|ポイント情報|合計獲得|^[a-z]?(?:外|内)\d+%|^\s*\d+\s*,\s*[a-z\s]+\d*\s*,?$/.test(
-        low,
-      )
-    ) {
-      isTotalOrMeta = true;
-    }
-    // Skip top store header lines that happen to contain digits (e.g. "NO 2 & 4, JALAN BAYU 4")
-    if (idx <= 5 && /\b(no\.?\s*\d+|jalan|bandar|taman|lorong|ave|street|road|email|roc)\b/.test(low)) {
-      isTotalOrMeta = true;
+      );
+
+    if (isExplicitDiscountLine) {
+      pendingName = null;
+      continue;
     }
 
-    // Stop once subtotal/total summary section begins after at least 1 item
+    const isTotalOrMeta = isNonProductMetaLine(
+      line,
+      low,
+      exclKw,
+      totalPositive,
+      discount,
+    );
+
+    // Stop once subtotal/tax/total summary section begins after at least 1 item
     if (
       items.length > 0 &&
-      idx >= Math.floor(lines.length * 0.35) &&
-      (/^(?:小計|小計額|subtotal|sub\s*total|お預り|お釣|合計\s*[¥\\\d]|total\s+inclusive|grand\s+total|summary)/.test(low) ||
-        (/消費税/.test(low) && !/税込/.test(low)))
+      idx >= Math.floor(lines.length * 0.25) &&
+      (/^(?:小計|中計|小計額|subtotal|sub\s*total|お預り|お釣|合計\s*[¥\\\d]|合言[十寺]|お買上計|決済合計|支払合計|total\s+inclusive|grand\s+total|summary|\(?[内外]?税?\d+%\s*(?:対象|ﾀｲｼｮｳ)|\(?内消費税)/.test(
+        low,
+      ) ||
+        (/消費税/.test(low) && !/税込/.test(low)) ||
+        (/\d+%\s*対象/.test(low) && !/\*/.test(low)))
     ) {
       reachedFooter = true;
       break;
@@ -824,14 +1120,19 @@ function parseItemLines(
       /@\s*(\d[\d,.]*)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*(点|個|本|袋|枚|コ)?/,
     );
     const mQAt = workLine.match(
-      /(\d+(?:\.\d+)?)\s*(個|点|本|玉|袋|枚|パック|缶|足|着|名|コ)?\s*[×xX*]\s*[単@]?\s*(\d[\d,.]*)/,
+      /(?<!\d)(\d{1,2}(?:\.\d+)?)\s*(個|点|本|玉|袋|枚|パック|缶|足|着|名|コ)\s*[×xX*]\s*[単@]?\s*(\d[\d,.]*)|(?<!\d)(\d{1,2}(?:\.\d+)?)\s*[×xX]\s*[単@]?\s*(\d[\d,.]*)/,
     );
     const amts = parseAmountTokens(workLine);
 
     if (amts.length === 0 && !mAt) {
-      if (idx >= 2 && !/^[\W\d_]+$/.test(workLine) && workLine.length >= 2) {
+      // Only buffer pendingName for 2-line items after the store header has ended
+      if (
+        (headerEnded || idx >= 3) &&
+        isPlausibleProductName(workLine) &&
+        workLine.length >= 2
+      ) {
         const clsScores = scoreLineClass(workLine, model);
-        if ((clsScores.meta || 0) < 1.0 && (clsScores.store || 0) < 2.0) {
+        if ((clsScores.meta || 0) < 0.8 && (clsScores.store || 0) < 1.5) {
           pendingName = workLine;
         }
       }
@@ -847,16 +1148,59 @@ function parseItemLines(
     const priceVal = lastAmt.value;
     const pricePos = lastAmt.pos;
 
+    if (priceVal <= 0) {
+      pendingName = null;
+      continue;
+    }
+
+    // Enforce realistic price sanity and account for pre-discount item prices
     const minReasonableTotal = currency === 'JPY' || currency === 'KRW' ? 20 : 1;
+    const effectiveTotalCap =
+      totalAmount !== null && totalAmount >= minReasonableTotal
+        ? Math.max(totalAmount, totalAmount + totalDiscounts) * 1.15
+        : null;
+    if (effectiveTotalCap !== null && priceVal > effectiveTotalCap) {
+      pendingName = null;
+      continue;
+    }
+    if ((currency === 'JPY' || currency === 'KRW') && priceVal > 500000) {
+      pendingName = null;
+      continue;
+    }
+    // Reject bare 5+ digit numbers without currency symbol or comma (usually POS/SKU numbers)
     if (
-      totalAmount !== null &&
-      totalAmount >= minReasonableTotal &&
-      priceVal > totalAmount * 1.05
+      (currency === 'JPY' || currency === 'KRW') &&
+      priceVal >= 10000 &&
+      !lastAmt.hasCurrencyMarker &&
+      !lastAmt.raw.includes(',')
     ) {
       pendingName = null;
       continue;
     }
-    if ((currency === 'JPY' || currency === 'KRW') && Math.abs(priceVal) > 500000) {
+
+    // Reject stray trailing non-tax characters or text after the rightmost price
+    const rawTrailing = workLine.slice(lastAmt.endPos).trim();
+    const trailingAfterPrice = rawTrailing
+      .replace(/[\s軽※*外内税込抜()（）.%％|｜\[\]」』ー\-]+/g, '')
+      .trim();
+    const hasUnexpectedTrailingLetterOrCjk =
+      /[^\s軽内外税込抜円원元*()（）.%％\-—|｜\[\]「」,:^'"]/i.test(
+        rawTrailing,
+      );
+    if (
+      trailingAfterPrice.length >= 3 &&
+      !lastAmt.hasCurrencyMarker &&
+      !lastAmt.hasStarMarker
+    ) {
+      pendingName = null;
+      continue;
+    }
+    if (
+      hasUnexpectedTrailingLetterOrCjk &&
+      !lastAmt.hasCurrencyMarker &&
+      rawTrailing.length <= 6 &&
+      !/^[@×xX*\s\d]/.test(rawTrailing)
+    ) {
       pendingName = null;
       continue;
     }
@@ -865,14 +1209,18 @@ function parseItemLines(
     let unit = '個';
     let unitPrice = Math.abs(priceVal);
 
+    const mQAtQty = mQAt ? Number(mQAt[1] || mQAt[4]) : 0;
+    const mQAtPrice = mQAt ? Number((mQAt[3] || mQAt[5] || '').replace(/,/g, '')) : 0;
+    const mQAtUnit = mQAt?.[2];
+
     if (mAt) {
       unitPrice = Number(mAt[1].replace(/,/g, '')) || unitPrice;
       qty = Number(mAt[2]) || 1;
       if (mAt[3]) unit = mAt[3] === '点' || mAt[3] === 'コ' ? '個' : mAt[3];
-    } else if (mQAt && Number(mQAt[1]) <= 50) {
-      qty = Number(mQAt[1]) || 1;
-      unitPrice = Number(mQAt[3].replace(/,/g, '')) || unitPrice;
-      if (mQAt[2]) unit = mQAt[2] === '点' || mQAt[2] === 'コ' ? '個' : mQAt[2];
+    } else if (mQAt && mQAtQty > 0 && mQAtQty <= 50) {
+      qty = mQAtQty || 1;
+      unitPrice = mQAtPrice || unitPrice;
+      if (mQAtUnit) unit = mQAtUnit === '点' || mQAtUnit === 'コ' ? '個' : mQAtUnit;
     } else {
       const mQ = workLine.match(
         /(?:qty[:\s]*|×\s*)(\d+(?:\.\d+)?)\b|\s(\d+(?:\.\d+)?)\s*(個|点|本|玉|袋|枚|パック|缶|足|着|名)\s*(?=[¥\\$€£₩฿\d]|$)/i,
@@ -897,37 +1245,62 @@ function parseItemLines(
 
     let cutPos = pricePos;
     if (mAt && mAt.index !== undefined && mAt.index < cutPos) cutPos = mAt.index;
-    if (mQAt && mQAt.index !== undefined && mQAt.index < cutPos) cutPos = mQAt.index;
+    if (mQAt && mQAtQty > 0 && mQAtQty <= 50 && mQAt.index !== undefined && mQAt.index > 0 && mQAt.index < cutPos) {
+      cutPos = mQAt.index;
+    }
+
+    const hasSkuPrefix = /^\s*(?:[※*⋆#A-Z]\s*)?#?\d{3,13}(?:-\d+)*[\s_*⋆・※外内a-z!]/i.test(
+      workLine,
+    );
 
     let namePart = workLine.slice(0, cutPos).trim();
     namePart = namePart
       .replace(/^\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?)?\s*/i, '')
-      .replace(/^[◎●★☆※*#\-\s]+/, '')
-      .replace(/^\d{4,13}\s*[*・を]?\s*/, '')
-      .replace(/^[ゃを]\s+/, '')
-      .replace(/[¥\\$€£₩฿*※(]+$/, '')
+      .replace(/^[|｜\[\]{}「」『』◎●★☆⋆■□◆◇※*#\-\s]+/, '')
+      .replace(/^#?\d{3,13}(?:-\d+)*(?:\s*jan)?(?:(?=[外内][\u30a0-\u30ff\u4e00-\u9fffa-z])|[_*⋆・\s]*)/i, '')
+      .replace(/^(?:[外内](?=[\u30a0-\u30ff\u4e00-\u9fffa-z])|#?s!|#s|[A-Z]\*[#!]?\s*)/i, '')
+      .replace(/^[■□◆◇★☆⋆*・※ゃを|｜\[\]{}「」『』\s]+/, '')
+      .replace(/[¥\\$€£₩฿*※⋆(軽|｜\[\]{}]+$/, '')
       .replace(/\s+\d+(?:\.\d+)?\s*\d*\s*(個|点|本|枚|袋|コ)?$/, '')
+      .replace(/\s+[特軽]+$/, '')
       .trim();
 
     if (pendingName) {
-      namePart = namePart ? `${pendingName} ${namePart}`.trim() : pendingName;
+      if (!hasSkuPrefix && (!namePart || !isPlausibleProductName(namePart))) {
+        namePart = namePart ? `${pendingName} ${namePart}`.trim() : pendingName;
+      }
       pendingName = null;
     }
 
-    if (!namePart) continue;
-    if (/^\(?(\d+%|税|小計|合計|対象|外税|内税|商品代)/.test(namePart)) continue;
+    if (!isPlausibleProductName(namePart)) continue;
+    if (isAddressOrContactLine(namePart, namePart.toLowerCase())) continue;
+
+    // Require explicit currency/star cue or >= 10 yen for JPY/KRW to block stray digits (e.g. "7", "9")
+    const hasExplicitPriceCue =
+      lastAmt.hasCurrencyMarker ||
+      lastAmt.hasStarMarker ||
+      /[*※軽]/.test(workLine.slice(Math.max(0, pricePos - 3), lastAmt.endPos + 3));
+    if (
+      (currency === 'JPY' || currency === 'KRW') &&
+      priceVal < 10 &&
+      !hasExplicitPriceCue &&
+      !/袋/.test(namePart)
+    ) {
+      continue;
+    }
 
     if (qty > 0 && unitPrice === Math.abs(priceVal) && qty !== 1) {
       unitPrice = roundMoneyForCurrency(Math.abs(priceVal) / qty, currency);
     }
 
+    headerEnded = true;
     items.push({
       name: namePart,
       quantity: qty,
       unit,
       unitPrice,
       totalPrice: roundMoneyForCurrency(Math.abs(priceVal), currency),
-      isDiscount: priceVal < 0 || discount.some((d) => containsKeyword(low, d)),
+      isDiscount: false,
     });
   }
 
@@ -953,7 +1326,14 @@ export function classifyItemMultilingual(
     categories[0];
   const clothingCat =
     categories.find((c) => c.kind === 'clothing') || categories[0];
-  const otherCat = categories.find((c) => c.kind === 'other') || categories[0];
+  const otherCat =
+    categories.find(
+      (c) =>
+        c.kind === 'other' &&
+        (c.name.includes('その他') || c.name.toLowerCase().includes('other')),
+    ) ||
+    categories.find((c) => c.kind === 'other') ||
+    categories[0];
 
   const catMap: Record<LearnedCategoryRule['target'], CategoryDef> = {
     food: foodCat,
@@ -967,10 +1347,13 @@ export function classifyItemMultilingual(
   for (const rule of model.categoryRules || []) {
     if (rule.keywords.some((kw) => lower.includes(kw.toLowerCase()))) {
       const cat = catMap[rule.target] || otherCat;
-      const sub = cat.subcategories.includes(rule.subcategory)
+      const sub = cat?.subcategories?.includes(rule.subcategory)
         ? rule.subcategory
-        : cat.subcategories[0] || '';
-      return { category: cat, subcategory: sub };
+        : cat?.subcategories?.[0] || '';
+      return {
+        category: cat || { name: 'その他', kind: 'other', subcategories: [] },
+        subcategory: sub,
+      };
     }
   }
 
@@ -1064,7 +1447,7 @@ export function parseReceiptLinesMultilingual(
         unit: it.unit,
         unitPrice: it.unitPrice,
         totalPrice: it.totalPrice,
-        categoryName: cls.category.name,
+        categoryName: cls.category?.name || 'その他',
         subcategory: cls.subcategory,
         expirationDate: '',
         confidence: confLabel,
