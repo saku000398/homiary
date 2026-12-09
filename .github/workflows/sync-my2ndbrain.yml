@@ -1,0 +1,66 @@
+name: Sync Homiary notes to My2ndbrain
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/dev-logs/**/*.md'
+      - 'docs/ideas/**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: my2ndbrain-notes-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Homiary
+        uses: actions/checkout@v4
+
+      - name: Checkout My2ndbrain vault
+        uses: actions/checkout@v4
+        with:
+          repository: saku000398/My2ndbrain
+          ref: main
+          token: ${{ secrets.MY2NDBRAIN_TOKEN }}
+          path: my2ndbrain
+
+      - name: Copy Dev Logs and Ideas into the Obsidian project
+        shell: bash
+        run: |
+          set -euo pipefail
+          project='my2ndbrain/01 - Projects/Homiary'
+          mkdir -p "$project/Dev Logs" "$project/Ideas"
+          if [[ -d docs/dev-logs ]]; then
+            while IFS= read -r -d '' file; do
+              relative_path="${file#docs/dev-logs/}"
+              mkdir -p "$project/Dev Logs/$(dirname "$relative_path")"
+              cp "$file" "$project/Dev Logs/$relative_path"
+            done < <(find docs/dev-logs -type f -name '*.md' -print0)
+          fi
+          if [[ -d docs/ideas ]]; then
+            while IFS= read -r -d '' file; do
+              relative_path="${file#docs/ideas/}"
+              mkdir -p "$project/Ideas/$(dirname "$relative_path")"
+              cp "$file" "$project/Ideas/$relative_path"
+            done < <(find docs/ideas -type f -name '*.md' -print0)
+          fi
+
+      - name: Commit and push changed notes
+        working-directory: my2ndbrain
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add '01 - Projects/Homiary/Dev Logs' '01 - Projects/Homiary/Ideas'
+          if git diff --cached --quiet; then
+            echo 'No note changes to sync.'
+            exit 0
+          fi
+          git commit -m 'docs(homiary): sync dev logs and ideas'
+          git push origin main
