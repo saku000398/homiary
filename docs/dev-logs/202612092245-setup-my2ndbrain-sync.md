@@ -1,4 +1,4 @@
-# Dev Log: My2ndbrain に Dev Log と Idea を同期する仕組みを作成
+# Dev Log: My2ndBrain に Dev Log と Idea を同期する仕組みを作成
 
 ## Metadata
 
@@ -13,17 +13,17 @@
 
 ## User Request
 
-`saku000398/pocketgear` は変更せず、参考にしながら Homiary の Dev Log と Idea を `saku000398/My2ndbrain` へ送り、Obsidian と Notion に Project と Dev Log を作成したい。
+`saku000398/pocketgear` は変更せず、参考にしながら Homiary の Dev Log と Idea を `saku000398/My2ndBrain` へ送り、Obsidian と Notion に Project と Dev Log を作成したい。
 
 ## AI Instruction
 
-`pocketgear` の Dev Log 規約を読み取り専用で参考にし、Homiary → My2ndbrain のファイル同期を整える。AI Agent 名を各記録に含める。
+`pocketgear` の Dev Log 規約を読み取り専用で参考にし、Homiary → My2ndBrain のファイル同期を整える。AI Agent 名を各記録に含める。
 
 ## Plan
 
-1. `pocketgear` の Dev Log / Notion 同期形式と My2ndbrain の Obsidian 構成を確認する。
-2. Homiary に Dev Log / Idea の規約・テンプレートと My2ndbrain 同期 workflow を用意する。
-3. My2ndbrain の Obsidian vault に Homiary Project、Dev Log、Idea の配置を作成する。
+1. `pocketgear` の Dev Log / Notion 同期形式と My2ndBrain の Obsidian 構成を確認する。
+2. Homiary に Dev Log / Idea の規約・テンプレートと My2ndBrain 同期 workflow を用意する。
+3. My2ndBrain の Obsidian vault に Homiary Project、Dev Log、Idea の配置を作成する。
 4. Notion の接続可否を確認し、必要な設定を特定する。
 
 ## Implementation Summary
@@ -39,14 +39,14 @@
 - `docs/dev-logs/template.md`
 - `docs/ideas/template.md`
 - `docs/ideas/20261209-my2ndbrain-notes-sync.md`
-- `01 - Projects/Homiary/Project.md`（My2ndbrain）
-- `01 - Projects/Homiary/Dev Logs/202612092245-setup-my2ndbrain-sync.md`（My2ndbrain）
-- `01 - Projects/Homiary/Ideas/template.md`（My2ndbrain）
-- `01 - Projects/Homiary/Ideas/20261209-my2ndbrain-notes-sync.md`（My2ndbrain）
+- `01 - Projects/Homiary/Project.md`（My2ndBrain）
+- `01 - Projects/Homiary/Dev Logs/202612092245-setup-my2ndbrain-sync.md`（My2ndBrain）
+- `01 - Projects/Homiary/Ideas/template.md`（My2ndBrain）
+- `01 - Projects/Homiary/Ideas/20261209-my2ndbrain-notes-sync.md`（My2ndBrain）
 
 ## Fix Log
 
-- GitHub Actions の転送には `MY2NDBRAIN_TOKEN` Secret が必要なため、最小権限（My2ndbrain の Contents read/write）の要件を文書化。
+- GitHub Actions の転送には `MY2NDBRAIN_TOKEN` Secret が必要なため、最小権限（My2ndBrain の Contents read/write）の要件を文書化。
 
 ## Verification
 
@@ -60,7 +60,7 @@
 
 - Notion セットアップスキル `notion-setup` はスキル一覧に無く、`skills.read` でも「skill package is not available」となった。
 - Notion plugin tools は tool discovery に現れず、Notion の Project / Dev Log ページを作成・確認できない。
-- GitHub Actions から My2ndbrain への初回転送には、ユーザーが `MY2NDBRAIN_TOKEN` を GitHub Actions Secrets に設定する必要がある。
+- GitHub Actions から My2ndBrain への初回転送には、ユーザーが `MY2NDBRAIN_TOKEN` を GitHub Actions Secrets に設定する必要がある。
 
 ## Final Notes
 

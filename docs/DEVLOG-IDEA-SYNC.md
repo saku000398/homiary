@@ -1,6 +1,6 @@
 # Homiary Dev Log / Idea の記録と同期
 
-`docs/dev-logs/` と `docs/ideas/` を Homiary 側の正本として管理し、main に push された Markdown を Obsidian vault の `01 - Projects/Homiary/` へ自動コピーします。転送先は `saku000398/My2ndbrain` です。
+`docs/dev-logs/` と `docs/ideas/` を Homiary 側の正本として管理し、main に push された Markdown を Obsidian vault の `01 - Projects/Homiary/` へ自動コピーします。転送先は `saku000398/My2ndBrain` です。
 
 ## GitHub Actions の設定
 
@@ -8,9 +8,9 @@
 
 | Secret | 用途 |
 |---|---|
-| `MY2NDBRAIN_TOKEN` | `saku000398/My2ndbrain` の main に contents write できる fine-grained token |
+| `MY2NDBRAIN_TOKEN` | `saku000398/My2ndBrain` の main に contents write できる fine-grained token |
 
-Repository access は `My2ndbrain` のみ、Permissions は `Contents: Read and write` に絞ります。値はチャットやファイルに書きません。Secret が未設定または書込み権限がない場合、同期 workflow は失敗します。
+Repository access は `My2ndBrain` のみ、Permissions は `Contents: Read and write` に絞ります。値はチャットやファイルに書きません。Secret が未設定または書込み権限がない場合、同期 workflow は失敗します。
 
 ## 保存先
 

@@ -1,4 +1,4 @@
-name: Sync Homiary notes to My2ndbrain
+name: Sync Homiary notes to My2ndBrain
 
 on:
   push:
@@ -21,10 +21,10 @@ jobs:
       - name: Checkout Homiary
         uses: actions/checkout@v4
 
-      - name: Checkout My2ndbrain vault
+      - name: Checkout My2ndBrain vault
         uses: actions/checkout@v4
         with:
-          repository: saku000398/My2ndbrain
+          repository: saku000398/My2ndBrain
           ref: main
           token: ${{ secrets.MY2NDBRAIN_TOKEN }}
           path: my2ndbrain
