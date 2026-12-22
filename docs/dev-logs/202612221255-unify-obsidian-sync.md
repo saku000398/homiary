@@ -7,7 +7,7 @@ tags:
 
 ## Related Notes
 
-- プロジェクト: [[00 - Maps of Content/Homiary.md|Homiary]]
+- プロジェクト: [[01 - Projects/Homiary/Project.md|Homiary]]
 - [[01 - Projects/Homiary/dev-logs/202612092245-setup-my2ndbrain-sync.md|202612092245-setup-my2ndbrain-sync]] — Dev Log の同期・記録の仕組みを扱った回
 
 ## Metadata

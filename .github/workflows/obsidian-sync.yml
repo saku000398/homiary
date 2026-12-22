@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: obsidian-sync
@@ -43,10 +44,23 @@ jobs:
           path: vault
 
       - name: Copy docs
+        # 全ファイルを上書きすると Vault 側で足した内容（タグやリンク）が消えるため、
+        # PR マージ時はその PR で追加・変更した Markdown だけを、手動実行時は Vault に無いファイルだけを送る。
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
+          set -euo pipefail
           dest="vault/01 - Projects/$PROJECT"
           mkdir -p "$dest"
-          rsync -a --prune-empty-dirs --include='*/' --include='*.md' --exclude='*' repo/docs/ "$dest/"
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            rsync -a --ignore-existing --prune-empty-dirs --include='*/' --include='*.md' --exclude='*' repo/docs/ "$dest/"
+          else
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | select(.status != "removed") | .filename | select(startswith("docs/") and endswith(".md")) | ltrimstr("docs/")' \
+              > "$RUNNER_TEMP/changed.txt"
+            rsync -a --files-from="$RUNNER_TEMP/changed.txt" repo/docs/ "$dest/"
+          fi
 
       - name: Commit and push
         working-directory: vault

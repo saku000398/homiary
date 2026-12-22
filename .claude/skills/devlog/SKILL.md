@@ -53,7 +53,7 @@ tags:
 
 ## Related Notes
 
-- プロジェクト: [[00 - Maps of Content/Homiary.md|Homiary]]
+- プロジェクト: [[01 - Projects/Homiary/Project.md|Homiary]]
 
 ## Metadata
 
