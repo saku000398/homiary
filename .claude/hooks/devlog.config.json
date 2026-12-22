@@ -69,6 +69,7 @@
   },
   "obsidian": {
     "project": "Homiary",
+    "mocNote": "Project",
     "since": "202612221200",
     "bannedTags": [
       "fix",

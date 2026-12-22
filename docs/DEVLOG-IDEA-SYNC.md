@@ -16,7 +16,7 @@ Repository access は `My2ndBrain` のみ、Permissions は `Contents: Read and 
 
 - `docs/**/*.md` → `01 - Projects/Homiary/`（サブフォルダ `dev-logs/`・`ideas/` などはそのまま）
 
-同期は同名ファイルを上書きし、新しいファイルを追加します。ソースから削除したファイルは vault から自動削除しません。workflow（`.github/workflows/obsidian-sync.yml`）は `docs/**` を変更した PR がマージされたときに実行されます（直接 push では動きません。Actions の「Run workflow」で手動送信できます）。
+PR マージ時は、その PR で追加・変更した Markdown だけを送ります（同名ファイルは上書き）。手動実行は vault に無いファイルだけを送ります。ソースから削除したファイルは vault から自動削除しません。workflow（`.github/workflows/obsidian-sync.yml`）は `docs/**` を変更した PR がマージされたときに実行されます（直接 push では動きません。Actions の「Run workflow」で手動送信できます）。
 
 ## AI Agent の記録
 

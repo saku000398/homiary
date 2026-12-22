@@ -25,10 +25,10 @@ tags:
 ```
 ## Related Notes
 
-- プロジェクト: [[00 - Maps of Content/Homiary.md|Homiary]]
+- プロジェクト: [[01 - Projects/Homiary/Project.md|Homiary]]
 ```
 
-- MOC ノート名は `Homiary`（Vault の `00 - Maps of Content/`）。まだ無くてもそのまま記載し、Vault 側で後から作ります。
+- MOC ノート名は `Homiary`（Vault の `01 - Projects/Homiary/Project.md`）。
 - 直近の Dev Log に、同じファイル（`## Modified Files`）や同じ機能を触っているものがあれば、そのリンクも日本語の短い理由つきで追加します。
 
 ```

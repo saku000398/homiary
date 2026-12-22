@@ -240,7 +240,7 @@ def validate_obsidian(text: str) -> list[str]:
     if len(lines) < 2 or lines[1] != "## Related Notes":
         problems.append("`# Dev Log: {title}` の直後に `## Related Notes` がありません")
     else:
-        link = f"- プロジェクト: [[00 - Maps of Content/{project}.md|{project}]]"
+        link = f"- プロジェクト: [[01 - Projects/{project}/{CONFIG["obsidian"]["mocNote"]}.md|{project}]]"
         if len(lines) < 3 or lines[2] != link:
             problems.append(f"`## Related Notes` の1行目は `{link}` にする")
     return problems
