@@ -240,7 +240,9 @@ def validate_obsidian(text: str) -> list[str]:
     if len(lines) < 2 or lines[1] != "## Related Notes":
         problems.append("`# Dev Log: {title}` の直後に `## Related Notes` がありません")
     else:
-        link = f"- プロジェクト: [[01 - Projects/{project}/{CONFIG["obsidian"]["mocNote"]}.md|{project}]]"
+        # f-string の中で外側と同じ引用符を使うと Python 3.11 以前で構文エラーになるので、先に変数へ出す
+        moc = CONFIG["obsidian"]["mocNote"]
+        link = f"- プロジェクト: [[01 - Projects/{project}/{moc}.md|{project}]]"
         if len(lines) < 3 or lines[2] != link:
             problems.append(f"`## Related Notes` の1行目は `{link}` にする")
     return problems
