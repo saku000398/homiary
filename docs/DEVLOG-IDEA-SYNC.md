@@ -1,6 +1,6 @@
 # Homiary Dev Log / Idea の記録と同期
 
-`docs/dev-logs/` と `docs/ideas/` を Homiary 側の正本として管理し、main に push された Markdown を Obsidian vault の `01 - Projects/Homiary/` へ自動コピーします。転送先は `saku000398/My2ndBrain` です。
+`docs/dev-logs/` と `docs/ideas/` を Homiary 側の正本として管理し、PR がマージされると `docs/` 配下の Markdown を Obsidian vault の `01 - Projects/Homiary/` へ自動コピーします。転送先は `saku000398/My2ndBrain` です。
 
 ## GitHub Actions の設定
 
@@ -14,10 +14,9 @@ Repository access は `My2ndBrain` のみ、Permissions は `Contents: Read and 
 
 ## 保存先
 
-- `docs/dev-logs/*.md` → `01 - Projects/Homiary/Dev Logs/`
-- `docs/ideas/*.md` → `01 - Projects/Homiary/Ideas/`
+- `docs/**/*.md` → `01 - Projects/Homiary/`（サブフォルダ `dev-logs/`・`ideas/` などはそのまま）
 
-同期は同名ファイルを上書きし、新しいファイルを追加します。ソースから削除したファイルは vault から自動削除しません。workflow は `main` への push 時に対象 Markdown が変わった場合だけ実行されます。
+同期は同名ファイルを上書きし、新しいファイルを追加します。ソースから削除したファイルは vault から自動削除しません。workflow（`.github/workflows/obsidian-sync.yml`）は `docs/**` を変更した PR がマージされたときに実行されます（直接 push では動きません。Actions の「Run workflow」で手動送信できます）。
 
 ## AI Agent の記録
 

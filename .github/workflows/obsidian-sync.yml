@@ -1,0 +1,63 @@
+name: Sync Docs to Obsidian
+
+# PRマージ時に docs/ 配下の Markdown を Obsidian 用リポジトリ
+# (saku000398/My2ndBrain) の "01 - Projects/Homiary/" へ追加・更新する。
+# サブフォルダ（dev-logs / specs / ideas / manual など）はそのまま保つ。Markdown 以外（画像・CSS・JSON 等）は送らない。
+# 削除は同期しない（Obsidian側の履歴を消さないため）。
+# 必要な Secret: OBSIDIAN_REPO_TOKEN か MY2NDBRAIN_TOKEN（My2ndBrain への contents:write 権限を持つ PAT）
+# 初回は Actions の「Run workflow」（workflow_dispatch）で、既存の docs を一括で送れる。
+# このファイルは各リポジトリで共通（違いは env.PROJECT だけ）。
+
+on:
+  pull_request:
+    types: [closed]
+    paths:
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obsidian-sync
+  cancel-in-progress: false
+
+env:
+  PROJECT: Homiary
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout My2ndBrain
+        uses: actions/checkout@v4
+        with:
+          repository: saku000398/My2ndBrain
+          token: ${{ secrets.OBSIDIAN_REPO_TOKEN || secrets.MY2NDBRAIN_TOKEN }}
+          path: vault
+
+      - name: Copy docs
+        run: |
+          dest="vault/01 - Projects/$PROJECT"
+          mkdir -p "$dest"
+          rsync -a --prune-empty-dirs --include='*/' --include='*.md' --exclude='*' repo/docs/ "$dest/"
+
+      - name: Commit and push
+        working-directory: vault
+        run: |
+          git add -A "01 - Projects/$PROJECT"
+          if git diff --cached --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: ${PROJECT}のdocsを同期 (${GITHUB_SHA::7})"
+          git pull --rebase origin main
+          git push origin HEAD:main

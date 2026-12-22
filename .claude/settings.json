@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PY=$(command -v python3 || command -v python); [ -n \"$PY\" ] || exit 0; exec \"$PY\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/devlog-check.py\"",
+            "timeout": 30,
+            "statusMessage": "Dev Log を確認中..."
+          }
+        ]
+      }
+    ]
+  }
+}

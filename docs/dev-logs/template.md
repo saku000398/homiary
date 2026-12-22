@@ -1,4 +1,11 @@
+---
+tags: []
+---
 # Dev Log: {title}
+
+## Related Notes
+
+- プロジェクト: [[00 - Maps of Content/Homiary.md|Homiary]]
 
 ## Metadata
 

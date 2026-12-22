@@ -1,0 +1,88 @@
+{
+  "_comment": "Dev Log 検査（devlog-check.py）の設定。見出し名・命名規則は CLAUDE.md の Standard Dev Log Format と Notion 同期スクリプトに依存するため、変えるときは同時に更新する。",
+  "dir": "docs/dev-logs",
+  "filenameRegex": "^\\d{12}-[a-z0-9]+(?:-[a-z0-9]+)*\\.md$",
+  "filenameExample": "YYYYMMDDHHMM-{title}.md",
+  "titleRegex": "^# Dev Log: .+",
+  "requiredHeadings": [
+    "Metadata",
+    "User Request",
+    "AI Instruction",
+    "Plan",
+    "Implementation Summary",
+    "Modified Files",
+    "Fix Log",
+    "Verification",
+    "Roadblocks",
+    "Final Notes"
+  ],
+  "nonEmptySections": [
+    "User Request",
+    "AI Instruction",
+    "Plan",
+    "Implementation Summary",
+    "Modified Files",
+    "Verification"
+  ],
+  "metadataKeys": [
+    "Date",
+    "Project",
+    "Branch",
+    "AI Agent",
+    "Device",
+    "Status"
+  ],
+  "metadataRequired": [
+    "Date",
+    "Project",
+    "Branch",
+    "AI Agent",
+    "Device",
+    "Status"
+  ],
+  "metadataAllowed": {
+    "AI Agent": [
+      "Codex",
+      "Claude Code"
+    ]
+  },
+  "metadataPatterns": {
+    "Date": "^\\d{4}-\\d{2}-\\d{2}"
+  },
+  "exemptPrefixes": [
+    "docs/specs/",
+    "docs/ideas/"
+  ],
+  "exemptGlobs": [
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock"
+  ],
+  "skill": "/devlog",
+  "maxNewDevlogs": 2,
+  "ignoreNames": [
+    "template.md"
+  ],
+  "metadataEquals": {
+    "Project": "homiary"
+  },
+  "obsidian": {
+    "project": "Homiary",
+    "since": "202612221200",
+    "bannedTags": [
+      "fix",
+      "feat",
+      "feature",
+      "bug",
+      "bugfix",
+      "refactor",
+      "chore",
+      "docs",
+      "update",
+      "change",
+      "dev-log",
+      "some-topic"
+    ]
+  }
+}
