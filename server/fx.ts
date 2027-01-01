@@ -1,18 +1,5 @@
-import type { CurrencyCode } from '../src/types';
-
-export const SUPPORTED_CURRENCIES: CurrencyCode[] = [
-  'JPY',
-  'USD',
-  'EUR',
-  'GBP',
-  'KRW',
-  'TWD',
-  'THB',
-  'AUD',
-  'SGD',
-  'CNY',
-  'MYR',
-];
+import { SUPPORTED_CURRENCIES, type CurrencyCode } from '../core/currency';
+export { normalizeCurrencyCode, roundMoneyForCurrency, SUPPORTED_CURRENCIES } from '../core/currency';
 
 // Fallback approximate rates relative to 1 USD
 const FALLBACK_PER_USD: Record<CurrencyCode, number> = {
@@ -94,22 +81,4 @@ export async function getRatesToBase(
     }
   }
   return result;
-}
-
-export function roundMoneyForCurrency(
-  amount: number,
-  currency: CurrencyCode,
-): number {
-  if (currency === 'JPY' || currency === 'KRW') {
-    return Math.round(amount);
-  }
-  return Math.round(amount * 100) / 100;
-}
-
-export function normalizeCurrencyCode(raw?: string): CurrencyCode {
-  const upper = (raw || 'JPY').trim().toUpperCase();
-  if (SUPPORTED_CURRENCIES.includes(upper as CurrencyCode)) {
-    return upper as CurrencyCode;
-  }
-  return 'JPY';
 }

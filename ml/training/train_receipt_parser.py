@@ -6,7 +6,7 @@ from normalized datasets under /ml/prepared/.
 License & Build Isolation:
 - Raw CC BY-NC 4.0 dataset images/records remain strictly inside /ml/.
 - Exports ONLY generalized token log-likelihood weights, structural priors,
-  and multilingual lexicons into /server/learned_receipt_model.json.
+  and multilingual lexicons into /core/receipts/learned_receipt_model.json.
 """
 
 import json
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PREPARED_DIR = ROOT / "ml" / "prepared"
 ALL_ANN_PATH = PREPARED_DIR / "all_annotations.jsonl"
 LINE_CLS_PATH = PREPARED_DIR / "line_classification.jsonl"
-OUT_MODEL_PATH = ROOT / "server" / "learned_receipt_model.json"
+OUT_MODEL_PATH = ROOT / "core" / "receipts" / "learned_receipt_model.json"
 
 
 def tokenize_for_stats(text: str) -> list[str]:

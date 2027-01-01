@@ -4,9 +4,24 @@
 
 ---
 
+## フォルダ構成
+
+| フォルダ | 内容 |
+| --- | --- |
+| `core/` | 共通の型、通貨処理、レシート OCR のテキスト処理と学習済みモデル、品目・価格のロジック |
+| `web/` | React の画面、ブラウザー向け API クライアント、PWA と Vite の設定 |
+| `mobile/ios-native/` | iPhone 向けの SwiftUI アプリ。レシートの取り込み、確認、端末内保存 |
+| `mobile/` | SwiftUI プロジェクトと既存の Expo 検証コード |
+| `server/` | 現行の Express API とサーバー側 OCR。ルートの `server.ts` とともに Cloudflare への移行対象 |
+| `ml/` | レシートモデルの学習・評価。モデルの出力先は `core/receipts/learned_receipt_model.json` |
+
+Web と API の開発・ビルドコマンドはリポジトリルートで実行します。iOS の開発手順は [mobile/README.md](mobile/README.md) を参照してください。
+
 ## 1. 要件整理と技術選定の比較
 
 ### 1-1. バックエンド（認証・家族グループ・データ同期・画像/PDF保存）
+
+バックエンドは、API・認証・データ保存・リアルタイム同期・サーバー側 OCR を含めて Cloudflare に移行する予定です。以下は現行 MVP の構成と、開発時に比較した選択肢です。
 
 | 候補 | 認証（Email / Apple / Google） | リアルタイム同期 | 画像・PDF保存 | 料金・無料枠・制約 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -16,7 +31,7 @@
 
 **選定とMVPでの前提**:
 - **本MVP**: 即時動作とセキュリティ（Gemini APIキーのサーバー側秘匿、認証付きレシート画像配信）を両立するため、**Express + TypeScript サーバー + 永続化JSONストア（`data/store.json` / `data/uploads/`）** を採用しています。
-- **React Native / Expo 本番構成**: 複数端末のオフラインキャッシュとApple/Googleサインインを最短で実装する場合、**Firebase（Auth + Firestore + Storage）** または **Supabase（Auth + PostgreSQL + Storage）** へサーバー層を差し替え可能な構造（型定義 `src/types.ts` とAPI抽象 `src/api.ts`）にしています。
+- **React Native / Expo 本番構成**: 複数端末のオフラインキャッシュとApple/Googleサインインを最短で実装する場合、**Firebase（Auth + Firestore + Storage）** または **Supabase（Auth + PostgreSQL + Storage）** へサーバー層を差し替え可能な構造（型定義 `core/types.ts` とAPI抽象 `web/src/api.ts`）にしています。
 
 ---
 
@@ -73,7 +88,7 @@ MVPではAPIキー不要・無料で即時検証できる **Open Food Facts API*
    - カスタムカテゴリ・サブカテゴリの追加・編集
 
 ### データモデル（主要エンティティ）
-詳細は `src/types.ts` を参照してください。
+詳細は `core/types.ts` を参照してください。
 - `UserProfile`: `id`, `name`, `email`, `provider ('email' | 'google' | 'apple')`, `groupId`
 - `FamilyGroup`: `id`, `name`, `inviteCode`, `members[]`, `defaultSharing { food, daily, ledger, receipt }`, `defaultAlerts { foodExpiryDays, dailyMinQty }`
 - `CategoryDef`: `id`, `groupId`, `name`, `kind`, `trackInventory`, `subcategories[]`
@@ -120,7 +135,7 @@ MVPではAPIキー不要・無料で即時検証できる **Open Food Facts API*
 1. **Google Gemini API（レシートOCR・賞味期限OCR）**
    - [Google AI Studio](https://aistudio.google.com/) でAPIキーを発行し、サーバー側の `GEMINI_API_KEY` に設定します。ブラウザ側（`VITE_*`）には絶対に公開しないでください。
 2. **React Native + Expo 本番モバイルアプリへの展開**
-   - 本リポジトリの型定義（`src/types.ts`）とAPI契約（`server.ts` の `/api/*`）をそのまま利用し、Expo 側では以下のネイティブモジュールを接続します：
+   - 本リポジトリの型定義（`core/types.ts`）とAPI契約（`server.ts` の `/api/*`）をそのまま利用し、Expo 側では以下のネイティブモジュールを接続します：
      - カメラ・バーコード: `expo-camera`（`CameraView` の `onBarcodeScanned`）
      - 写真・PDF選択: `expo-image-picker` / `expo-document-picker`
      - Apple / Google サインイン: `expo-apple-authentication` / `@react-native-google-signin/google-signin` → Firebase Auth または Supabase Auth へトークン連携

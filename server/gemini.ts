@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type { CategoryDef, CurrencyCode, OcrRestaurantResponse } from '../src/types';
+import type { CategoryDef, CurrencyCode, OcrRestaurantResponse } from '../core/types';
 import { normalizeCurrencyCode } from './fx';
 
 export function hasGeminiApiKey(): boolean {

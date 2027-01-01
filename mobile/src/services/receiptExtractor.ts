@@ -1,4 +1,15 @@
-import learnedModelData from '../assets/learned_receipt_model.json';
+import { roundMoneyForCurrency, SUPPORTED_CURRENCIES } from '../../../core/currency';
+import { isJapaneseAddressLine } from '../../../core/receipts/address';
+import learnedModelData from '../../../core/receipts/learned_receipt_model.json';
+import type { LearnedReceiptModel } from '../../../core/receipts/model';
+import {
+  compactCjkSpaces,
+  containsKeyword,
+  escapeRegex,
+  normalizeFullWidthChars,
+  normalizeReceiptTotalLine,
+  scoreLineClass,
+} from '../../../core/receipts/text';
 import type {
   CurrencyCode,
   OcrBlockNode,
@@ -6,122 +17,7 @@ import type {
   ParsedReceiptLineItem,
 } from '../types/ocr';
 
-interface LearnedReceiptModel {
-  version: number;
-  lineClassWeights: Record<string, Record<string, number>>;
-  keywords: {
-    totalPositive: string[];
-    totalStrongExact: string[];
-    totalExclude: string[];
-    subtotal: string[];
-    tax: string[];
-    discount: string[];
-    paymentMeta: string[];
-    nonItemLines: string[];
-    storeBadTokens: string[];
-    storeGoodSuffixes: string[];
-  };
-  currencySignals: Record<string, { symbols: string[]; context: string[] }>;
-}
-
-const model = learnedModelData as unknown as LearnedReceiptModel;
-
-export function normalizeFullWidthChars(raw: string): string {
-  const map: Record<string, string> = {
-    '０': '0',
-    '１': '1',
-    '２': '2',
-    '３': '3',
-    '４': '4',
-    '５': '5',
-    '６': '6',
-    '７': '7',
-    '８': '8',
-    '９': '9',
-    '．': '.',
-    '，': ',',
-    '−': '-',
-    '－': '-',
-    '￥': '¥',
-    '＄': '$',
-    '％': '%',
-    '＠': '@',
-    '（': '(',
-    '）': ')',
-    '：': ':',
-  };
-  return raw.replace(/[０-９．，−－￥＄％＠（）：]/g, (ch) => map[ch] || ch);
-}
-
-function compactCjkSpaces(text: string): string {
-  return text.replace(
-    /(?<=[\u3040-\u30ff\u4e00-\u9fff])\s+(?=[\u3040-\u30ff\u4e00-\u9fff])/g,
-    '',
-  );
-}
-
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function containsKeyword(low: string, kw: string): boolean {
-  if (/[a-z]/.test(kw) && !/[\u3040-\u9fff\uac00-\ud7af]/.test(kw)) {
-    const re = new RegExp(`(?<![a-z0-9])${escapeRegex(kw)}(?![a-z0-9])`);
-    return re.test(low);
-  }
-  return low.includes(kw);
-}
-
-export function roundMoneyForCurrency(
-  amount: number,
-  currency: CurrencyCode,
-): number {
-  if (currency === 'JPY' || currency === 'KRW') {
-    return Math.round(amount);
-  }
-  return Math.round(amount * 100) / 100;
-}
-
-function tokenizeForStats(text: string): string[] {
-  if (!text) return [];
-  let cleaned = normalizeFullWidthChars(text).toLowerCase();
-  cleaned = cleaned.replace(/t\d{13}/g, ' <regno> ');
-  cleaned = cleaned.replace(/\d{2,4}-\d{2,4}-\d{3,4}/g, ' <phone> ');
-  cleaned = cleaned.replace(/[¥$€£₩฿]\s*[\d,.]+/g, ' <money> ');
-  cleaned = cleaned.replace(/[\d,.]+\s*円/g, ' <money> ');
-  cleaned = cleaned.replace(/\b\d+\b/g, ' <num> ');
-
-  const seen = new Set<string>();
-  const latinMatches = cleaned.match(/[a-z]{2,}|<[^>]+>/g) || [];
-  for (const t of latinMatches) seen.add(t);
-
-  const cjkSeqs =
-    cleaned.match(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g) || [];
-  for (const seq of cjkSeqs) {
-    if (seq.length >= 1 && seq.length <= 8) seen.add(seq);
-    for (const n of [2, 3]) {
-      if (seq.length >= n) {
-        for (let i = 0; i <= seq.length - n; i++) {
-          seen.add(seq.slice(i, i + n));
-        }
-      }
-    }
-  }
-  return Array.from(seen);
-}
-
-function scoreLineClass(line: string): Record<string, number> {
-  const toks = tokenizeForStats(line);
-  const scores: Record<string, number> = {};
-  for (const [cls, weights] of Object.entries(model.lineClassWeights || {})) {
-    let sum = 0;
-    for (const t of toks) {
-      if (t in weights) sum += weights[t];
-    }
-    scores[cls] = sum;
-  }
-  return scores;
-}
+const model = learnedModelData as LearnedReceiptModel;
 
 /**
  * Reconstruct spatially ordered receipt rows from ML Kit blocks/lines.
@@ -209,16 +105,17 @@ interface AmountToken {
 
 function parseAmountTokens(text: string): AmountToken[] {
   let masked = normalizeFullWidthChars(text);
-  masked = masked.replace(/t\s*\d{10,14}/gi, ' ');
-  masked = masked.replace(/(?:^|\s)\d{4,8}\s*\*/g, ' ');
-  masked = masked.replace(/\d+(?:-\d+){2,}/g, ' ');
-  masked = masked.replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g, ' ');
-  masked = masked.replace(/\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g, ' ');
-  masked = masked.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, ' ');
-  masked = masked.replace(/\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?/gi, ' ');
-  masked = masked.replace(/\d{2,4}-\d{2,4}-\d{3,4}/g, ' ');
-  masked = masked.replace(/\b(?:no\.?|責|tel|fax|pos|store\s*no\.?)\s*[:.]?\s*\d+\b/gi, ' ');
-  masked = masked.replace(/\d{7,}/g, ' ');
+  const mask = (match: string) => ' '.repeat(match.length);
+  masked = masked.replace(/t\s*\d{10,14}/gi, mask);
+  masked = masked.replace(/(?:^|\s)\d{4,8}\s*\*/g, mask);
+  masked = masked.replace(/\d+(?:-\d+){2,}/g, mask);
+  masked = masked.replace(/\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日/g, mask);
+  masked = masked.replace(/\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}/g, mask);
+  masked = masked.replace(/\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}/g, mask);
+  masked = masked.replace(/\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?/gi, mask);
+  masked = masked.replace(/\d{2,4}-\d{2,4}-\d{3,4}/g, mask);
+  masked = masked.replace(/\b(?:no\.?|責|tel|fax|pos|store\s*no\.?)\s*[:.]?\s*\d+\b/gi, mask);
+  masked = masked.replace(/\d{7,}/g, mask);
 
   const results: AmountToken[] = [];
   const re =
@@ -239,30 +136,17 @@ function parseAmountTokens(text: string): AmountToken[] {
     if (/^\s*(ml|l|g|kg|cc|個|点|枚|本|玉|袋|名|階|丁目|番地|号)/i.test(after)) {
       continue;
     }
-    const before = m.index > 0 ? masked[m.index - 1] : '';
+    const startIdx = m.index + (m[0].length - m[0].trimStart().length);
+    const before = startIdx > 0 ? masked[startIdx - 1] : '';
     if (before === '@') continue;
 
     const val = sign * Number(decPart ? `${intPart}.${decPart}` : intPart);
     if (!Number.isFinite(val) || Math.abs(val) > 100_000_000) continue;
 
-    results.push({ value: val, pos: m.index, raw: rawFull });
+    results.push({ value: val, pos: startIdx, raw: rawFull });
   }
   return results;
 }
-
-const SUPPORTED_CURRENCIES: CurrencyCode[] = [
-  'JPY',
-  'USD',
-  'EUR',
-  'GBP',
-  'KRW',
-  'TWD',
-  'THB',
-  'AUD',
-  'SGD',
-  'CNY',
-  'MYR',
-];
 
 function detectCurrencyFromText(fullText: string): CurrencyCode {
   const lower = normalizeFullWidthChars(fullText).toLowerCase();
@@ -428,7 +312,7 @@ function parseStoreName(lines: string[]): string {
     if (/\d{4}年\d{1,2}月\d{1,2}日|\d{2}\/\d{2}\/\d{2,4}/.test(clean)) continue;
 
     let sc = 7.5 - idx * 2.0;
-    const clsScores = scoreLineClass(clean);
+    const clsScores = scoreLineClass(clean, model.lineClassWeights);
     sc += (clsScores.store || 0) * 0.5;
     sc -= (clsScores.meta || 0) * 0.8;
 
@@ -488,7 +372,7 @@ function parseTotalAmount(lines: string[], currency: CurrencyCode): number | nul
   let inTaxSummary = false;
 
   for (let idx = 0; idx < n; idx++) {
-    const line = compactCjkSpaces(normalizeFullWidthChars(lines[idx]));
+    const line = normalizeReceiptTotalLine(lines[idx]);
     const low = line.toLowerCase();
 
     if (
@@ -512,7 +396,7 @@ function parseTotalAmount(lines: string[], currency: CurrencyCode): number | nul
       continue;
     }
 
-    const clsScores = scoreLineClass(line);
+    const clsScores = scoreLineClass(line, model.lineClassWeights);
     let amts = parseAmountTokens(line);
     let usedNext = false;
     if (
@@ -677,7 +561,7 @@ function parseItemLines(
       break;
     }
 
-    let isTotalOrMeta = false;
+    let isTotalOrMeta = isJapaneseAddressLine(line);
     for (const ex of exclKw) {
       if (containsKeyword(low, ex) && !discount.some((d) => containsKeyword(low, d))) {
         isTotalOrMeta = true;
@@ -735,8 +619,9 @@ function parseItemLines(
     const amts = parseAmountTokens(workLine);
 
     if (amts.length === 0 && !mAt) {
-      if (idx >= 2 && !/^[\W\d_]+$/.test(workLine) && workLine.length >= 2) {
-        const clsScores = scoreLineClass(workLine);
+      pendingName = null;
+      if (idx >= 2 && /\p{L}/u.test(workLine) && workLine.length >= 2) {
+        const clsScores = scoreLineClass(workLine, model.lineClassWeights);
         if ((clsScores.meta || 0) < 1.0 && (clsScores.store || 0) < 2.0) {
           pendingName = workLine;
         }
@@ -809,14 +694,15 @@ function parseItemLines(
     namePart = namePart
       .replace(/^\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}(?:\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ph)?)?\s*/i, '')
       .replace(/^[◎●★☆※*#\-\s]+/, '')
-      .replace(/^\d{4,13}\s*[*・を]?\s*/, '')
+      .replace(/^(?:\d{3,13}[_*・]+|\d{4,13}\s+)/, '')
+      .replace(/^[■□◆◇]+/, '')
       .replace(/^[ゃを]\s+/, '')
       .replace(/[¥\\$€£₩฿*※(]+$/, '')
       .replace(/\s+\d+(?:\.\d+)?\s*\d*\s*(個|点|本|枚|袋|コ)?$/, '')
       .trim();
 
     if (pendingName) {
-      namePart = namePart ? `${pendingName} ${namePart}`.trim() : pendingName;
+      if (!/\p{L}/u.test(namePart)) namePart = pendingName;
       pendingName = null;
     }
 

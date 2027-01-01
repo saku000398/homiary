@@ -6,8 +6,8 @@ import type {
   ReceiptRecord,
   ShoppingPriceSource,
   UserProfile,
-} from '../src/types';
-import { estimatePriceFromHistoryLots } from '../src/utils/priceHistoryMatcher';
+} from '../core/types';
+import { estimatePriceFromHistoryLots } from '../core/utils/priceHistoryMatcher';
 import { getRatesToBase, roundMoneyForCurrency } from './fx';
 
 export interface EstimatedShoppingPrice {

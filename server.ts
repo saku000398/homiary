@@ -54,8 +54,8 @@ import {
   type StoreData,
   type StoredUser,
 } from './server/store';
-import { normalizeItemKey } from './src/utils/itemNormalization';
-import { estimatePriceFromHistoryLots } from './src/utils/priceHistoryMatcher';
+import { normalizeItemKey } from './core/utils/itemNormalization';
+import { estimatePriceFromHistoryLots } from './core/utils/priceHistoryMatcher';
 import type {
   AppLanguage,
   CategoryDef,
@@ -76,7 +76,7 @@ import type {
   ShoppingListItem,
   SplitBillRecord,
   Visibility,
-} from './src/types';
+} from './core/types';
 
 dotenv.config();
 
@@ -3185,6 +3185,7 @@ async function startServer() {
   // --- Vite / Static Frontend ---
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
+      configFile: path.resolve(process.cwd(), 'web/vite.config.ts'),
       server: { middlewareMode: true },
       appType: 'spa',
     });

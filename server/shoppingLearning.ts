@@ -11,12 +11,12 @@ import type {
   ShoppingSuggestion,
   UserProfile,
   Visibility,
-} from '../src/types';
+} from '../core/types';
 import {
   normalizeItemKey,
   simplifyItemName,
-} from '../src/utils/itemNormalization';
-import { estimatePriceFromHistoryLots } from '../src/utils/priceHistoryMatcher';
+} from '../core/utils/itemNormalization';
+import { estimatePriceFromHistoryLots } from '../core/utils/priceHistoryMatcher';
 
 export interface DismissedSuggestionRecord {
   suggestionKey: string;

@@ -158,6 +158,16 @@ export async function prepareReceiptImageVariants(
   }
 }
 
+export async function prepareSparseReceiptImage(rawBuffer: Buffer): Promise<Buffer> {
+  return sharp(rawBuffer)
+    .rotate()
+    .resize({ width: 1400, withoutEnlargement: true })
+    .grayscale()
+    .normalise()
+    .png()
+    .toBuffer();
+}
+
 export async function prepareExpirationImage(
   rawBuffer: Buffer,
 ): Promise<Buffer> {

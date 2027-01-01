@@ -17,7 +17,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 PREPARED_PATH = ROOT / "ml" / "prepared" / "all_annotations.jsonl"
-MODEL_PATH = ROOT / "server" / "learned_receipt_model.json"
+MODEL_PATH = ROOT / "core" / "receipts" / "learned_receipt_model.json"
 
 
 def load_model() -> dict:

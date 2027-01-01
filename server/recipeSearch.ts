@@ -6,7 +6,7 @@ import type {
   RecipeResult,
   RecipeSearchResponse,
   RecipeSourceName,
-} from '../src/types';
+} from '../core/types';
 
 interface IngredientMapping {
   patterns: RegExp[];
