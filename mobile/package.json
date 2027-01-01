@@ -9,7 +9,8 @@
     "ios": "expo run:ios",
     "prebuild": "expo prebuild",
     "typecheck": "tsc --noEmit",
-    "eval:cer": "node --experimental-strip-types scripts/run-cer-check.ts"
+    "eval:cer": "node --experimental-strip-types scripts/run-cer-check.ts",
+    "preview": "expo start --web --port 3000"
   },
   "dependencies": {
     "@dariyd/react-native-pdf-page-image": "^2.1.0",
@@ -25,8 +26,10 @@
     "expo-image-picker": "~58.0.10",
     "expo-status-bar": "~58.0.5",
     "react": "19.3.1",
+    "react-dom": "^19.3.1",
     "react-native": "0.88.1",
     "react-native-safe-area-context": "~5.11.1",
+    "react-native-web": "^0.21.4",
     "react-native-worklets": "^0.14.0"
   },
   "devDependencies": {

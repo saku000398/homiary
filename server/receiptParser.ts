@@ -1,10 +1,20 @@
 import fs from 'node:fs';
-import path from 'node:path';
+import { isJapaneseAddressLine } from '../core/receipts/address';
+import { guessReceiptCategoryFromStore, matchReceiptCategory } from '../core/receipts/category';
+import type { LearnedCategoryRule, LearnedReceiptModel } from '../core/receipts/model';
+import {
+  compactCjkSpaces,
+  containsKeyword,
+  escapeRegex,
+  normalizeFullWidthChars,
+  normalizeReceiptTotalLine,
+  scoreLineClass,
+} from '../core/receipts/text';
 import type {
   CategoryDef,
   CurrencyCode,
   OcrRestaurantResponse,
-} from '../src/types';
+} from '../core/types';
 import { normalizeCurrencyCode, roundMoneyForCurrency } from './fx';
 import type { ExtractedReceiptResult } from './gemini';
 
@@ -15,139 +25,14 @@ export interface TextBox {
   h: number;
 }
 
-interface LearnedCategoryRule {
-  target: 'food' | 'daily' | 'clothing' | 'dining' | 'travel' | 'other';
-  subcategory: string;
-  keywords: string[];
-}
-
-interface LearnedReceiptModel {
-  version: number;
-  trainedOnRecords: number;
-  lineClassWeights: Record<string, Record<string, number>>;
-  keywords: {
-    totalPositive: string[];
-    totalStrongExact: string[];
-    totalExclude: string[];
-    subtotal: string[];
-    tax: string[];
-    discount: string[];
-    paymentMeta: string[];
-    nonItemLines: string[];
-    storeBadTokens: string[];
-    storeGoodSuffixes: string[];
-    expirationMarkers: string[];
-  };
-  currencySignals: Record<
-    string,
-    { symbols: string[]; context: string[] }
-  >;
-  categoryRules: LearnedCategoryRule[];
-}
-
 let cachedModel: LearnedReceiptModel | null = null;
 
 export function getLearnedReceiptModel(): LearnedReceiptModel {
   if (cachedModel) return cachedModel;
-  const modelPath = path.join(
-    process.cwd(),
-    'server',
-    'learned_receipt_model.json',
-  );
+  const modelPath = new URL('../core/receipts/learned_receipt_model.json', import.meta.url);
   const raw = fs.readFileSync(modelPath, 'utf-8');
   cachedModel = JSON.parse(raw) as LearnedReceiptModel;
   return cachedModel;
-}
-
-export function normalizeFullWidthChars(raw: string): string {
-  // Preserve katakana prolonged mark 'ー' (\u30fc); normalize digits, punctuation, minus signs, yen sign
-  const map: Record<string, string> = {
-    '０': '0',
-    '１': '1',
-    '２': '2',
-    '３': '3',
-    '４': '4',
-    '５': '5',
-    '６': '6',
-    '７': '7',
-    '８': '8',
-    '９': '9',
-    '．': '.',
-    '，': ',',
-    '−': '-',
-    '－': '-',
-    '￥': '¥',
-    '＄': '$',
-    '％': '%',
-    '＠': '@',
-    '（': '(',
-    '）': ')',
-    '：': ':',
-  };
-  return raw.replace(/[０-９．，−－￥＄％＠（）：]/g, (ch) => map[ch] || ch);
-}
-
-function compactCjkSpaces(text: string): string {
-  return text.replace(
-    /(?<=[\u3040-\u30ff\u4e00-\u9fff])\s+(?=[\u3040-\u30ff\u4e00-\u9fff])/g,
-    '',
-  );
-}
-
-function escapeRegex(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function containsKeyword(low: string, kw: string): boolean {
-  if (/[a-z]/.test(kw) && !/[\u3040-\u9fff\uac00-\ud7af]/.test(kw)) {
-    const re = new RegExp(`(?<![a-z0-9])${escapeRegex(kw)}(?![a-z0-9])`);
-    return re.test(low);
-  }
-  return low.includes(kw);
-}
-
-function tokenizeForStats(text: string): string[] {
-  if (!text) return [];
-  let cleaned = normalizeFullWidthChars(text).toLowerCase();
-  cleaned = cleaned.replace(/t\d{13}/g, ' <regno> ');
-  cleaned = cleaned.replace(/\d{2,4}-\d{2,4}-\d{3,4}/g, ' <phone> ');
-  cleaned = cleaned.replace(/[¥$€£₩฿]\s*[\d,.]+/g, ' <money> ');
-  cleaned = cleaned.replace(/[\d,.]+\s*円/g, ' <money> ');
-  cleaned = cleaned.replace(/\b\d+\b/g, ' <num> ');
-
-  const seen = new Set<string>();
-  const latinMatches = cleaned.match(/[a-z]{2,}|<[^>]+>/g) || [];
-  for (const t of latinMatches) seen.add(t);
-
-  const cjkSeqs =
-    cleaned.match(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]+/g) || [];
-  for (const seq of cjkSeqs) {
-    if (seq.length >= 1 && seq.length <= 8) seen.add(seq);
-    for (const n of [2, 3]) {
-      if (seq.length >= n) {
-        for (let i = 0; i <= seq.length - n; i++) {
-          seen.add(seq.slice(i, i + n));
-        }
-      }
-    }
-  }
-  return Array.from(seen);
-}
-
-function scoreLineClass(
-  line: string,
-  model: LearnedReceiptModel,
-): Record<string, number> {
-  const toks = tokenizeForStats(line);
-  const scores: Record<string, number> = {};
-  for (const [cls, weights] of Object.entries(model.lineClassWeights || {})) {
-    let sum = 0;
-    for (const t of toks) {
-      if (t in weights) sum += weights[t];
-    }
-    scores[cls] = sum;
-  }
-  return scores;
 }
 
 export function clusterBoxesToLines(boxes: TextBox[]): string[] {
@@ -546,7 +431,7 @@ function parseStoreName(
     if (/\d{4}年\d{1,2}月\d{1,2}日|\d{2}\/\d{2}\/\d{2,4}/.test(clean)) continue;
 
     let sc = 7.5 - idx * 2.0;
-    const clsScores = scoreLineClass(clean, model);
+    const clsScores = scoreLineClass(clean, model.lineClassWeights);
     sc += (clsScores.store || 0) * 0.5;
     sc -= (clsScores.meta || 0) * 0.8;
     sc -= (clsScores.item || 0) * 0.7;
@@ -606,6 +491,24 @@ function parseStoreName(
   return bestLine || '店舗名未検出';
 }
 
+const EXPLICIT_TOTAL_LABEL =
+  /^(?:お買上合?計|合計|総合計|決済合計|支払合計|お支払額|ご請求(?:額|金額)?|料金計|(?:grand total|total amount|amount due|total\b)\s*[:：]?)(?=\s*(?:[:¥\\$€£₩฿\d]|rm\b))/i;
+const EXPLICIT_PAYMENT_LABEL = /^(?:お?支払(?:い)?金額|取引金額)\s*[:：]?\s*(?=[¥\\$€£₩฿])/;
+const NON_MONETARY_TOTAL = /点数|ポイント|合計獲得|値引|お預|お釣|釣銭/;
+
+function findExplicitJapaneseTotal(line: string): { value: number; isTotal: boolean } | null {
+  const isTotal = EXPLICIT_TOTAL_LABEL.test(line);
+  if (NON_MONETARY_TOTAL.test(line) || (!isTotal && !EXPLICIT_PAYMENT_LABEL.test(line))) {
+    return null;
+  }
+  const amount = parseAmountTokens(line).find((token) => token.value > 0);
+  return amount ? { value: amount.value, isTotal } : null;
+}
+
+export function hasExplicitJapaneseTotal(lines: string[], total: number): boolean {
+  return lines.some((line) => findExplicitJapaneseTotal(normalizeReceiptTotalLine(line).trim())?.value === total);
+}
+
 function parseTotalAmount(
   lines: string[],
   currency: CurrencyCode,
@@ -613,13 +516,14 @@ function parseTotalAmount(
 ): number | null {
   const { totalPositive, totalStrongExact, totalExclude } = model.keywords;
   const decimalCurrency = currency !== 'JPY' && currency !== 'KRW';
-  const candidates: { score: number; value: number }[] = [];
+  const candidates: { score: number; value: number; hasStrongLabel: boolean }[] = [];
   const paymentFallbacks: number[] = [];
+  const explicitJapaneseTotals: { value: number; isTotal: boolean }[] = [];
   const n = lines.length;
   let inTaxSummary = false;
 
   for (let idx = 0; idx < n; idx++) {
-    const line = compactCjkSpaces(normalizeFullWidthChars(lines[idx]));
+    const line = normalizeReceiptTotalLine(lines[idx]);
     const low = line.toLowerCase();
 
     if (
@@ -650,6 +554,11 @@ function parseTotalAmount(
       continue;
     }
 
+    if (currency === 'JPY') {
+      const explicit = findExplicitJapaneseTotal(line.trim());
+      if (explicit) explicitJapaneseTotals.push(explicit);
+    }
+
     // Track confirmed electronic/card payment amounts as fallback when total line OCR is garbled
     if (
       idx >= Math.floor(n * 0.35) &&
@@ -666,7 +575,7 @@ function parseTotalAmount(
       }
     }
 
-    const clsScores = scoreLineClass(line, model);
+    const clsScores = scoreLineClass(line, model.lineClassWeights);
     let amts = parseAmountTokens(line);
     let usedNext = false;
     if (
@@ -789,8 +698,20 @@ function parseTotalAmount(
     }
 
     if (matchedKw || baseSc > 3.0) {
-      candidates.push({ score: baseSc, value: chosen.value });
+      candidates.push({
+        score: baseSc,
+        value: chosen.value,
+        hasStrongLabel: matchedKw !== null && totalStrongExact.includes(matchedKw),
+      });
     }
+  }
+
+  const explicitTotal = explicitJapaneseTotals.find((entry) => entry.isTotal);
+  if (explicitTotal) return roundMoneyForCurrency(explicitTotal.value, currency);
+
+  const explicitPayment = explicitJapaneseTotals.at(-1);
+  if (explicitPayment && !candidates.some((candidate) => candidate.hasStrongLabel)) {
+    return roundMoneyForCurrency(explicitPayment.value, currency);
   }
 
   if (candidates.length > 0) {
@@ -873,22 +794,7 @@ const SINGLE_KANJI_PRODUCTS = new Set([
 ]);
 
 function isAddressOrContactLine(line: string, low: string): boolean {
-  if (/〒\s*\d{3}/.test(line)) return true;
-  if (
-    /(北海道|東京都|大阪府|京都府|.{1,3}県)\s*[^¥\\\d\n]{1,12}(市|区|郡|町|村)/.test(
-      line,
-    )
-  ) {
-    return true;
-  }
-  if (
-    /(.{1,5}(?:市|区).{0,10}(?:町|丁目|番地|番|号)|丁目\d|\d+番地|\d+号室|北館|南館|東館|西館|ららぽーと|キャンパスシティ)/.test(
-      line,
-    ) &&
-    !/[¥\\]\s*\d{2,}/.test(line)
-  ) {
-    return true;
-  }
+  if (isJapaneseAddressLine(line)) return true;
   if (
     /\b(no\.?\s*\d+|jalan|bandar|taman|lorong|ave|avenue|street|road|blvd|floor|suite|email|roc)\b/.test(
       low,
@@ -1131,7 +1037,7 @@ function parseItemLines(
         isPlausibleProductName(workLine) &&
         workLine.length >= 2
       ) {
-        const clsScores = scoreLineClass(workLine, model);
+        const clsScores = scoreLineClass(workLine, model.lineClassWeights);
         if ((clsScores.meta || 0) < 0.8 && (clsScores.store || 0) < 1.5) {
           pendingName = workLine;
         }
@@ -1313,9 +1219,6 @@ export function classifyItemMultilingual(
   storeHint = '',
 ): { category: CategoryDef; subcategory: string } {
   const model = getLearnedReceiptModel();
-  const lower = normalizeFullWidthChars(itemName).toLowerCase();
-  const storeLower = normalizeFullWidthChars(storeHint).toLowerCase();
-
   const foodCat = categories.find((c) => c.kind === 'food') || categories[0];
   const dailyCat = categories.find((c) => c.kind === 'daily') || categories[0];
   const diningCat =
@@ -1344,42 +1247,29 @@ export function classifyItemMultilingual(
     other: otherCat,
   };
 
-  for (const rule of model.categoryRules || []) {
-    if (rule.keywords.some((kw) => lower.includes(kw.toLowerCase()))) {
-      const cat = catMap[rule.target] || otherCat;
-      const sub = cat?.subcategories?.includes(rule.subcategory)
-        ? rule.subcategory
-        : cat?.subcategories?.[0] || '';
-      return {
-        category: cat || { name: 'その他', kind: 'other', subcategories: [] },
-        subcategory: sub,
-      };
-    }
-  }
-
-  // Store-type fallback bias
-  if (/bistro|restaurant|cafe|居酒屋|食堂|丸亀|すき家|ラーメン|焼肉|donut/i.test(storeLower)) {
+  const rule = matchReceiptCategory(itemName, model.categoryRules || []);
+  if (rule) {
+    const cat = catMap[rule.target] || otherCat;
+    const sub = cat?.subcategories?.includes(rule.subcategory)
+      ? rule.subcategory
+      : cat?.subcategories?.[0] || '';
     return {
-      category: diningCat,
-      subcategory: diningCat.subcategories[0] || 'レストラン・居酒屋',
-    };
-  }
-  if (/souvenir|duty free|土産|空港|airport|resort/i.test(storeLower)) {
-    return {
-      category: travelCat,
-      subcategory: travelCat.subcategories[0] || 'お土産',
-    };
-  }
-  if (/スーパー|supermarket|mart|マート|grocery|イオン|セブン|ローソン|familymart/i.test(storeLower)) {
-    return {
-      category: foodCat,
-      subcategory: foodCat.subcategories[0] || '',
+      category: cat || { name: 'その他', kind: 'other', subcategories: [] },
+      subcategory: sub,
     };
   }
 
+  const storeCategory = guessReceiptCategoryFromStore(storeHint);
+  const category = catMap[storeCategory];
+  const fallbackSubcategories = {
+    dining: 'レストラン・居酒屋',
+    travel: 'お土産',
+    food: '',
+    other: '',
+  };
   return {
-    category: otherCat,
-    subcategory: otherCat.subcategories[0] || '',
+    category,
+    subcategory: category.subcategories[0] || fallbackSubcategories[storeCategory],
   };
 }
 

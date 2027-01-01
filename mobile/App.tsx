@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,7 +21,8 @@ import {
   createConsentedCorrectionSample,
   DEFAULT_TRAINING_CONSENT,
 } from './src/services/evaluation';
-import { OCR_LANGUAGE_OPTIONS } from './src/services/mlkitOcr';
+import { OCR_LANGUAGE_OPTIONS } from './src/services/ocrLanguages';
+import { createPreviewReceipt } from './src/services/previewReceipt';
 import {
   expandBatchInputsToRecords,
   processSingleOcrRecord,
@@ -78,7 +80,8 @@ export default function App() {
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [intakeNotice, setIntakeNotice] = useState<string | null>(null);
 
-  const isExpoGo = Constants.appOwnership === 'expo';
+  const isWebPreview = Platform.OS === 'web';
+  const isExpoGo = !isWebPreview && Constants.appOwnership === 'expo';
 
   useEffect(() => {
     void (async () => {
@@ -202,6 +205,7 @@ export default function App() {
   };
 
   const handleRetryRecord = async (rec: OcrPageRecord) => {
+    if (isWebPreview) return;
     setIsQueueRunning(true);
     try {
       await processSingleOcrRecord(
@@ -262,115 +266,139 @@ export default function App() {
         </View>
       ) : null}
 
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>1. 認識言語スクリプト選択（端末内ML Kit）</Text>
-        <Text style={styles.cardSub}>
-          外部AI・LLM・クラウドOCRへ画像は送信しません。言語を明示選択して処理します。
-        </Text>
-        <View style={styles.chipWrap}>
-          {OCR_LANGUAGE_OPTIONS.map((opt) => {
-            const active = languageScript === opt.id;
-            return (
-              <Pressable
-                key={opt.id}
-                onPress={() => setLanguageScript(opt.id)}
-                style={[styles.langChip, active && styles.langChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.langChipText,
-                    active && styles.langChipTextActive,
-                  ]}
-                >
-                  {opt.shortLabel}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        <Text style={styles.selectedNote}>
-          選択中:{' '}
-          {OCR_LANGUAGE_OPTIONS.find((o) => o.id === languageScript)?.label}
-        </Text>
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>2. 画像補正（非破壊・派生画像方式）</Text>
-        <Text style={styles.cardSub}>
-          元画像は無変更で保持します。補正によって小さい印字が消えないよう過激な二値化は行いません。
-        </Text>
-        <View style={styles.chipWrap}>
-          {(
-            [
-              ['none', '補正なし（元画像のみ）'],
-              ['exif_normalized', 'EXIF回転正規化'],
-              ['receipt_crop_and_normalize', '安全余白トリム＋正規化'],
-            ] as const
-          ).map(([id, label]) => {
-            const active = preprocessingProfile === id;
-            return (
-              <Pressable
-                key={id}
-                onPress={() => setPreprocessingProfile(id)}
-                style={[styles.langChip, active && styles.langChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.langChipText,
-                    active && styles.langChipTextActive,
-                  ]}
-                >
-                  {label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        {preprocessingProfile !== 'none' ? (
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>
-              元画像と補正版の両方をOCRして比較する
-            </Text>
-            <Switch
-              value={compareWithOriginal}
-              onValueChange={setCompareWithOriginal}
-            />
-          </View>
-        ) : null}
-      </View>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>3. レシート・請求書PDFの取り込み</Text>
-        <View style={styles.actionStack}>
+      {isWebPreview ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>レシートを試す</Text>
+          <Text style={styles.cardSub}>
+            サンプルを使って、明細の確認・修正・保存を試せます。
+            カメラ・写真・PDFの読み取りは iPhone の開発ビルドで使えます。
+          </Text>
           <Pressable
-            onPress={() => setCameraVisible(true)}
+            accessibilityRole="button"
+            onPress={() => {
+              const sample = createPreviewReceipt();
+              upsertRecord(sample);
+              setSelectedRecordId(sample.recordId);
+              setActiveTab('review');
+            }}
             style={styles.primaryAction}
           >
-            <Text style={styles.primaryActionText}>
-              カメラで撮影（ガイド枠・暗さ/傾き案内）
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={handlePickFromGallery}
-            style={styles.secondaryAction}
-          >
-            <Text style={styles.secondaryActionText}>
-              写真ライブラリから複数選択（元解像度維持）
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={handlePickDocuments}
-            style={styles.secondaryAction}
-          >
-            <Text style={styles.secondaryActionText}>
-              画像・PDFを複数まとめて選択（ページ毎OCR）
-            </Text>
+            <Text style={styles.primaryActionText}>サンプルレシートを開く</Text>
           </Pressable>
         </View>
-        {intakeNotice ? (
-          <Text style={styles.noticeText}>{intakeNotice}</Text>
-        ) : null}
-      </View>
+      ) : (
+        <>
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>1. 認識言語スクリプト選択（端末内ML Kit）</Text>
+            <Text style={styles.cardSub}>
+              外部AI・LLM・クラウドOCRへ画像は送信しません。言語を明示選択して処理します。
+            </Text>
+            <View style={styles.chipWrap}>
+              {OCR_LANGUAGE_OPTIONS.map((opt) => {
+                const active = languageScript === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    onPress={() => setLanguageScript(opt.id)}
+                    style={[styles.langChip, active && styles.langChipActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.langChipText,
+                        active && styles.langChipTextActive,
+                      ]}
+                    >
+                      {opt.shortLabel}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.selectedNote}>
+              選択中:{' '}
+              {OCR_LANGUAGE_OPTIONS.find((o) => o.id === languageScript)?.label}
+            </Text>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>2. 画像補正（非破壊・派生画像方式）</Text>
+            <Text style={styles.cardSub}>
+              元画像は無変更で保持します。補正によって小さい印字が消えないよう過激な二値化は行いません。
+            </Text>
+            <View style={styles.chipWrap}>
+              {(
+                [
+                  ['none', '補正なし（元画像のみ）'],
+                  ['exif_normalized', 'EXIF回転正規化'],
+                  ['receipt_crop_and_normalize', '安全余白トリム＋正規化'],
+                ] as const
+              ).map(([id, label]) => {
+                const active = preprocessingProfile === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => setPreprocessingProfile(id)}
+                    style={[styles.langChip, active && styles.langChipActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.langChipText,
+                        active && styles.langChipTextActive,
+                      ]}
+                    >
+                      {label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {preprocessingProfile !== 'none' ? (
+              <View style={styles.switchRow}>
+                <Text style={styles.switchLabel}>
+                  元画像と補正版の両方をOCRして比較する
+                </Text>
+                <Switch
+                  value={compareWithOriginal}
+                  onValueChange={setCompareWithOriginal}
+                />
+              </View>
+            ) : null}
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>3. レシート・請求書PDFの取り込み</Text>
+            <View style={styles.actionStack}>
+              <Pressable
+                onPress={() => setCameraVisible(true)}
+                style={styles.primaryAction}
+              >
+                <Text style={styles.primaryActionText}>
+                  カメラで撮影（ガイド枠・暗さ/傾き案内）
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handlePickFromGallery}
+                style={styles.secondaryAction}
+              >
+                <Text style={styles.secondaryActionText}>
+                  写真ライブラリから複数選択（元解像度維持）
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handlePickDocuments}
+                style={styles.secondaryAction}
+              >
+                <Text style={styles.secondaryActionText}>
+                  画像・PDFを複数まとめて選択（ページ毎OCR）
+                </Text>
+              </Pressable>
+            </View>
+            {intakeNotice ? (
+              <Text style={styles.noticeText}>{intakeNotice}</Text>
+            ) : null}
+          </View>
+        </>
+      )}
 
       <View style={styles.card}>
         <View style={styles.rowBetween}>
@@ -433,12 +461,14 @@ export default function App() {
                       {rec.status === 'error' ? '元画像で手入力登録' : '確認・修正'}
                     </Text>
                   </Pressable>
+                  {!isWebPreview ? (
                   <Pressable
                     onPress={() => handleRetryRecord(rec)}
                     style={styles.retrySmallBtn}
                   >
                     <Text style={styles.retrySmallText}>再実行</Text>
                   </Pressable>
+                  ) : null}
                 </View>
               </View>
             );
@@ -456,7 +486,7 @@ export default function App() {
         <View style={styles.header}>
           <Text style={styles.headerTitle}>Kurashiko 端末内OCR</Text>
           <Text style={styles.headerSub}>
-            Google ML Kit v2 / オフライン実行 / 非AI抽出
+            {isWebPreview ? 'React Native プレビュー' : 'Google ML Kit v2 / オフライン実行 / 非AI抽出'}
           </Text>
         </View>
 
@@ -510,11 +540,13 @@ export default function App() {
           })}
         </View>
 
-        <ReceiptCameraModal
-          visible={cameraVisible}
-          onClose={() => setCameraVisible(false)}
-          onCaptured={enqueueAndRun}
-        />
+        {!isWebPreview ? (
+          <ReceiptCameraModal
+            visible={cameraVisible}
+            onClose={() => setCameraVisible(false)}
+            onCaptured={enqueueAndRun}
+          />
+        ) : null}
       </SafeAreaView>
     </SafeAreaProvider>
   );

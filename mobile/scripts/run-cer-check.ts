@@ -33,6 +33,43 @@ assert.equal(parsed.purchaseDate, '2026-11-28');
 assert.equal(parsed.totalAmount, 345);
 assert.equal(parsed.items.length, 2);
 
+const splitItem = extractReceiptFields({
+  text: [
+    'サンプル商店',
+    '東京都千代田区神田123',
+    '2026年11月28日 14:22',
+    '焼きたてカレーパン',
+    '@150×2点 ￥300軽',
+    '1234567890123 紅茶 ￥120',
+    '合計 ￥420',
+  ].join('\n'),
+  sourceVariant: 'user_corrected',
+});
+assert.equal(splitItem.totalAmount, 420);
+assert.deepEqual(
+  splitItem.items.map(({ name, quantity, unitPrice, totalPrice }) => [
+    name, quantity, unitPrice, totalPrice,
+  ]),
+  [
+    ['焼きたてカレーパン', 2, 150, 300],
+    ['紅茶', 1, 120, 120],
+  ],
+);
+
+const noisyTotal = extractReceiptFields({
+  text: [
+    'サンプル商店',
+    '2026年11月28日 14:22',
+    'お弁当 ￥600',
+    '紅茶 ￥400',
+    '合 言† ￥1、 000',
+    'お預り ￥2,000',
+    'お釣 ￥1,000',
+  ].join('\n'),
+  sourceVariant: 'user_corrected',
+});
+assert.equal(noisyTotal.totalAmount, 1000);
+
 // 3. Verify separated rule-based category classifier (zero GenAI)
 const cat = classifyReceiptItemLocally(parsed.items[0].name, parsed.storeName);
 assert.ok(cat.categoryId);

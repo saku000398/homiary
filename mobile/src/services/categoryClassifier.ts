@@ -1,15 +1,9 @@
-import learnedModelData from '../assets/learned_receipt_model.json';
+import learnedModelData from '../../../core/receipts/learned_receipt_model.json';
+import type { LearnedCategoryRule, LearnedReceiptModel } from '../../../core/receipts/model';
+import { guessReceiptCategoryFromStore, matchReceiptCategory } from '../../../core/receipts/category';
 import type { ItemCategoryClassification } from '../types/ocr';
-import { normalizeFullWidthChars } from './receiptExtractor';
 
-interface LearnedCategoryRule {
-  target: 'food' | 'daily' | 'clothing' | 'dining' | 'travel' | 'other';
-  subcategory: string;
-  keywords: string[];
-}
-
-const categoryRules =
-  (learnedModelData as { categoryRules?: LearnedCategoryRule[] }).categoryRules || [];
+const categoryRules = (learnedModelData as LearnedReceiptModel).categoryRules || [];
 
 const CATEGORY_CATALOG: Record<
   LearnedCategoryRule['target'],
@@ -56,53 +50,26 @@ export function classifyReceiptItemLocally(
   itemName: string,
   storeHint = '',
 ): ItemCategoryClassification {
-  const lower = normalizeFullWidthChars(itemName).toLowerCase();
-  const storeLower = normalizeFullWidthChars(storeHint).toLowerCase();
-
-  for (const rule of categoryRules) {
-    if (rule.keywords.some((kw) => lower.includes(kw.toLowerCase()))) {
-      const base = CATEGORY_CATALOG[rule.target] || CATEGORY_CATALOG.other;
-      return {
-        ...base,
-        subcategory: rule.subcategory || base.categoryName,
-        matchedByRule: true,
-      };
-    }
-  }
-
-  if (
-    /bistro|restaurant|cafe|居酒屋|食堂|丸亀|すき家|ラーメン|焼肉|donut/i.test(
-      storeLower,
-    )
-  ) {
+  const rule = matchReceiptCategory(itemName, categoryRules);
+  if (rule) {
+    const base = CATEGORY_CATALOG[rule.target] || CATEGORY_CATALOG.other;
     return {
-      ...CATEGORY_CATALOG.dining,
-      subcategory: '外食',
-      matchedByRule: false,
-    };
-  }
-  if (/souvenir|duty free|土産|空港|airport|resort/i.test(storeLower)) {
-    return {
-      ...CATEGORY_CATALOG.travel,
-      subcategory: 'お土産',
-      matchedByRule: false,
-    };
-  }
-  if (
-    /スーパー|supermarket|mart|マート|grocery|イオン|セブン|ローソン|familymart/i.test(
-      storeLower,
-    )
-  ) {
-    return {
-      ...CATEGORY_CATALOG.food,
-      subcategory: '食品全般',
-      matchedByRule: false,
+      ...base,
+      subcategory: rule.subcategory || base.categoryName,
+      matchedByRule: true,
     };
   }
 
+  const storeCategory = guessReceiptCategoryFromStore(storeHint);
+  const fallbackSubcategories = {
+    dining: '外食',
+    travel: 'お土産',
+    food: '食品全般',
+    other: '未分類',
+  };
   return {
-    ...CATEGORY_CATALOG.other,
-    subcategory: '未分類',
+    ...CATEGORY_CATALOG[storeCategory],
+    subcategory: fallbackSubcategories[storeCategory],
     matchedByRule: false,
   };
 }

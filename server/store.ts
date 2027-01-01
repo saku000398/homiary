@@ -16,8 +16,8 @@ import type {
   SplitBillRecord,
   UserProfile,
   Visibility,
-} from '../src/types';
-import { normalizeItemKey } from '../src/utils/itemNormalization';
+} from '../core/types';
+import { normalizeItemKey } from '../core/utils/itemNormalization';
 import type {
   AppliedPredictiveCycle,
   DismissedSuggestionRecord,

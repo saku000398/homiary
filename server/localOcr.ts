@@ -5,22 +5,25 @@ import type {
   CategoryDef,
   OcrLanguage,
   OcrRestaurantResponse,
-} from '../src/types';
+} from '../core/types';
 import { roundMoneyForCurrency } from './fx';
 import type { ExtractedReceiptResult, UploadedDocPart } from './gemini';
 import {
   prepareExpirationImage,
   prepareReceiptImageVariants,
+  prepareSparseReceiptImage,
 } from './imagePreprocess';
 import {
   clusterBoxesToLines,
   extractExpirationDateFromText,
+  hasExplicitJapaneseTotal,
   parseReceiptLinesMultilingual,
   parseRestaurantLinesLocally,
   type TextBox,
 } from './receiptParser';
 
 const TESS_CACHE_DIR = path.join(process.cwd(), 'data', 'tessdata');
+const JAPANESE_RECEIPT_RESEARCH_LANG = 'jpn_receipt+eng';
 
 const workerCache = new Map<string, Worker>();
 const workerQueues = new Map<string, Promise<unknown>>();
@@ -45,9 +48,20 @@ async function getWorker(tessLang: string): Promise<Worker> {
   const existing = workerCache.get(tessLang);
   if (existing) return existing;
 
-  fs.mkdirSync(TESS_CACHE_DIR, { recursive: true });
+  const researchDir =
+    tessLang === JAPANESE_RECEIPT_RESEARCH_LANG
+      ? process.env.RECEIPT_OCR_RESEARCH_DIR
+      : undefined;
+  if (researchDir) {
+    for (const fileName of ['jpn_receipt.traineddata', 'eng.traineddata']) {
+      await fs.promises.access(path.join(researchDir, fileName), fs.constants.R_OK);
+    }
+  } else {
+    fs.mkdirSync(TESS_CACHE_DIR, { recursive: true });
+  }
   const worker = await createWorker(tessLang, OEM.LSTM_ONLY, {
-    cachePath: TESS_CACHE_DIR,
+    cachePath: researchDir ? path.resolve(researchDir) : TESS_CACHE_DIR,
+    cacheMethod: researchDir ? 'readOnly' : 'write',
     gzip: true,
   });
   await worker.setParameters({
@@ -258,7 +272,9 @@ function scoreParsedReceipt(
     Math.abs(sumItems - parsed.totalAmount) / parsed.totalAmount <= 0.15
       ? 25
       : 0;
-  return validItems * 22 + raw.confidence * 0.7 + totalMatchBonus;
+  const explicitTotalBonus =
+    parsed.currency === 'JPY' && hasExplicitJapaneseTotal(raw.lines, parsed.totalAmount) ? 35 : 0;
+  return validItems * 22 + raw.confidence * 0.7 + totalMatchBonus + explicitTotalBonus;
 }
 
 export async function extractReceiptBatchLocally(
@@ -278,6 +294,7 @@ export async function extractReceiptBatchLocally(
   }[] = [];
 
   const tessLang = mapOcrLanguage(ocrLang);
+  const useResearchModel = ocrLang === 'ja' && Boolean(process.env.RECEIPT_OCR_RESEARCH_DIR);
 
   for (const file of files) {
     if (file.mimeType === 'application/pdf') {
@@ -346,6 +363,39 @@ export async function extractReceiptBatchLocally(
         ) {
           bestRaw = pass3Raw;
           bestParsed = pass3Parsed;
+        }
+      }
+    }
+
+    if (
+      (ocrLang === 'ja' || ocrLang === 'auto') &&
+      bestParsed.currency === 'JPY' &&
+      (bestRaw.confidence < 62 || bestParsed.items.length === 0) &&
+      !hasExplicitJapaneseTotal(bestRaw.lines, bestParsed.totalAmount)
+    ) {
+      const sparseImage = await prepareSparseReceiptImage(buffer).catch(() => buffer);
+      const sparseLanguages = useResearchModel
+        ? [tessLang, JAPANESE_RECEIPT_RESEARCH_LANG]
+        : [tessLang];
+      for (const language of sparseLanguages) {
+        if (hasExplicitJapaneseTotal(bestRaw.lines, bestParsed.totalAmount)) break;
+        const sparseRaw = await runSingleTesseractPass(language, sparseImage, PSM.SPARSE_TEXT)
+          .catch((error: unknown) => {
+            if (language === JAPANESE_RECEIPT_RESEARCH_LANG) {
+              console.warn('Could not load or run the research receipt OCR model:', error);
+            }
+            return null;
+          });
+        if (!sparseRaw) continue;
+        const sparseParsed = parseReceiptLinesMultilingual(sparseRaw.lines, categories, {
+          confidenceScore: sparseRaw.confidence,
+        });
+        if (
+          hasExplicitJapaneseTotal(sparseRaw.lines, sparseParsed.totalAmount) &&
+          scoreParsedReceipt(sparseParsed, sparseRaw) > scoreParsedReceipt(bestParsed, bestRaw)
+        ) {
+          bestRaw = sparseRaw;
+          bestParsed = sparseParsed;
         }
       }
     }

@@ -14,60 +14,16 @@ import type {
   OcrScriptLanguage,
 } from '../types/ocr';
 
-export interface OcrLanguageOption {
-  id: OcrScriptLanguage;
-  label: string;
-  shortLabel: string;
-  scriptEnum: TextRecognitionScript;
-  notes: string;
-}
-
-/**
- * Official Google ML Kit Text Recognition v2 scripts supported offline on iOS & Android.
- * Note: Latin script is bundled in the Japanese/Chinese/Korean/Devanagari models as well,
- * but selecting the primary script optimizes character disambiguation.
- */
-export const OCR_LANGUAGE_OPTIONS: OcrLanguageOption[] = [
-  {
-    id: 'japanese',
-    label: '日本語 + 英数字 (Japanese)',
-    shortLabel: '日本語',
-    scriptEnum: TextRecognitionScript.JAPANESE,
-    notes: '日本のレシート・領収書向け（漢字・かな・英数字）',
-  },
-  {
-    id: 'latin',
-    label: '英語・マレーシア・欧文 (Latin)',
-    shortLabel: 'EN / MYR',
-    scriptEnum: TextRecognitionScript.LATIN,
-    notes: '英語・マレーシア(MYR)・インドネシア等の請求書向け',
-  },
-  {
-    id: 'chinese',
-    label: '中国語 + 英数字 (Chinese)',
-    shortLabel: '中文',
-    scriptEnum: TextRecognitionScript.CHINESE,
-    notes: '簡体字・繁体字レシート向け',
-  },
-  {
-    id: 'korean',
-    label: '韓国語 + 英数字 (Korean)',
-    shortLabel: '한국어',
-    scriptEnum: TextRecognitionScript.KOREAN,
-    notes: '韓国語(KRW)レシート向け',
-  },
-  {
-    id: 'devanagari',
-    label: 'デーヴァナーガリー (Devanagari)',
-    shortLabel: 'Devanagari',
-    scriptEnum: TextRecognitionScript.DEVANAGARI,
-    notes: 'ヒンディー語等のデーヴァナーガリー文字向け',
-  },
-];
+const SCRIPT_BY_LANGUAGE: Record<OcrScriptLanguage, TextRecognitionScript> = {
+  japanese: TextRecognitionScript.JAPANESE,
+  latin: TextRecognitionScript.LATIN,
+  chinese: TextRecognitionScript.CHINESE,
+  korean: TextRecognitionScript.KOREAN,
+  devanagari: TextRecognitionScript.DEVANAGARI,
+};
 
 export function getMlkitScriptEnum(lang: OcrScriptLanguage): TextRecognitionScript {
-  const found = OCR_LANGUAGE_OPTIONS.find((opt) => opt.id === lang);
-  return found ? found.scriptEnum : TextRecognitionScript.JAPANESE;
+  return SCRIPT_BY_LANGUAGE[lang] ?? TextRecognitionScript.JAPANESE;
 }
 
 const CONFIDENCE_SUSPECT_THRESHOLD = 0.72;

@@ -297,15 +297,17 @@ export const ReviewEditScreen: React.FC<Props> = ({
         </View>
       ) : null}
 
-      <ReceiptOverlayViewer
-        imageUri={displayedUri}
-        imageWidth={displayedWidth}
-        imageHeight={displayedHeight}
-        blocks={activeSnapshot?.blocks || []}
-        showBoxes={showOverlayBoxes}
-        onSelectLine={handleSelectLine}
-        height={layoutMode === 'split' ? 235 : 360}
-      />
+      {displayedUri ? (
+        <ReceiptOverlayViewer
+          imageUri={displayedUri}
+          imageWidth={displayedWidth}
+          imageHeight={displayedHeight}
+          blocks={activeSnapshot?.blocks || []}
+          showBoxes={showOverlayBoxes}
+          onSelectLine={handleSelectLine}
+          height={layoutMode === 'split' ? 235 : 360}
+        />
+      ) : null}
 
       {selectedLineNote ? (
         <Text style={styles.selectedLineNote}>{selectedLineNote}</Text>
@@ -621,9 +623,10 @@ export const ReviewEditScreen: React.FC<Props> = ({
           </Text>
         </View>
         <Pressable
-          onPress={() =>
-            setLayoutMode((m) => (m === 'split' ? 'tabs' : 'split'))
-          }
+          onPress={() => {
+            if (!displayedUri && activeTab === 'image') setActiveTab('fields');
+            setLayoutMode((m) => (m === 'split' ? 'tabs' : 'split'));
+          }}
           style={styles.layoutToggleBtn}
         >
           <Text style={styles.layoutToggleText}>
@@ -641,7 +644,7 @@ export const ReviewEditScreen: React.FC<Props> = ({
                 ['text', 'OCR原文'],
                 ['fields', '明細編集・保存'],
               ] as const
-            ).map(([key, label]) => (
+            ).filter(([key]) => displayedUri || key !== 'image').map(([key, label]) => (
               <Pressable
                 key={key}
                 onPress={() => setActiveTab(key)}
@@ -667,7 +670,7 @@ export const ReviewEditScreen: React.FC<Props> = ({
         </>
       ) : (
         <>
-          {renderImageSection()}
+          {displayedUri ? renderImageSection() : null}
           {renderOcrTextSection()}
           {renderFieldsSection()}
         </>

@@ -1,15 +1,5 @@
-export type CurrencyCode =
-  | 'JPY'
-  | 'USD'
-  | 'EUR'
-  | 'GBP'
-  | 'KRW'
-  | 'TWD'
-  | 'THB'
-  | 'AUD'
-  | 'SGD'
-  | 'CNY'
-  | 'MYR';
+import type { CurrencyCode } from '../../../core/currency';
+export type { CurrencyCode } from '../../../core/currency';
 
 /**
  * Explicit script options supported by Google ML Kit Text Recognition v2
